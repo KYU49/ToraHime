@@ -20,10 +20,10 @@ import icu.ejapon.torahime.model.LiveSegment
 import kotlin.math.abs
 
 /**
- * Two-row real-time Japanese conversion bar:
- * - **Top row**: smaller reading (読みがな) with `|` dividers & faint `·` gap hints — strictly for boundary editing.
- * - **Bottom row**: converted surface text pills — strictly for tapping to open segment candidates.
- * - Left compact vertical stack hosts `⚙` (settings) and `🌐` (system IME picker) to maximize bar width.
+ * Compact 2-row real-time Japanese conversion bar:
+ * - **Top row** (`11sp`): reading (読みがな) with crisp `|` dividers & faint `·` gap hints — strictly for boundary editing.
+ * - **Bottom row** (`16sp`): converted surface pills — strictly for tapping to open segment candidates.
+ * - Left compact stack (`30dp`) hosts `⚙` and `🌐` so long Japanese phrases fit comfortably on screen.
  */
 class LiveConversionBarView(context: Context) : LinearLayout(context) {
 
@@ -35,10 +35,12 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
     var onUndoClicked: (() -> Unit)? = null
     var onOpenSettingsClicked: (() -> Unit)? = null
     var onOpenImePickerClicked: (() -> Unit)? = null
+    var onOpenClipboardClicked: (() -> Unit)? = null
 
     private val scrollView: HorizontalScrollView
     private val textCanvas: ConversionStripCanvas
     private val englishChip: TextView
+    private val clipboardBtn: TextView
     private val commitBtn: TextView
     private val undoBtn: TextView
     private var lastReadingLen = 0
@@ -47,7 +49,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(ContextCompat.getColor(context, R.color.th_bar_bg))
-        setPadding(dp(4), dp(3), dp(4), dp(3))
+        setPadding(dp(2), dp(2), dp(3), dp(2))
 
         val leftStack = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -55,7 +57,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         }
         val settingsIcon = TextView(context).apply {
             text = "⚙"
-            textSize = 15f
+            textSize = 14f
             gravity = Gravity.CENTER
             contentDescription = "設定を開く"
             setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
@@ -63,32 +65,32 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         }
         val imePickerIcon = TextView(context).apply {
             text = "🌐"
-            textSize = 13f
+            textSize = 12f
             gravity = Gravity.CENTER
             contentDescription = "キーボードを切替"
             setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
             setOnClickListener { onOpenImePickerClicked?.invoke() }
         }
-        leftStack.addView(settingsIcon, LayoutParams(dp(36), dp(28)))
-        leftStack.addView(imePickerIcon, LayoutParams(dp(36), dp(28)))
-        addView(leftStack, LayoutParams(dp(36), LayoutParams.WRAP_CONTENT))
+        leftStack.addView(settingsIcon, LayoutParams(dp(30), dp(26)))
+        leftStack.addView(imePickerIcon, LayoutParams(dp(30), dp(26)))
+        addView(leftStack, LayoutParams(dp(30), LayoutParams.WRAP_CONTENT))
 
         englishChip = TextView(context).apply {
             visibility = GONE
-            textSize = 13f
+            textSize = 12f
             setTextColor(ContextCompat.getColor(context, R.color.th_key_accent_fg))
             background = RoundedPillDrawable(
                 ContextCompat.getColor(context, R.color.th_key_accent_bg),
-                dp(12).toFloat()
+                dp(10).toFloat()
             )
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
             setOnClickListener {
                 val word = text?.toString().orEmpty()
                 if (word.isNotEmpty()) onCommitDirect?.invoke(word)
             }
         }
         addView(englishChip, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginEnd = dp(6)
+            marginEnd = dp(4)
         })
 
         textCanvas = ConversionStripCanvas(context).apply {
@@ -103,32 +105,43 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
 
         undoBtn = TextView(context).apply {
             text = context.getString(R.string.undo_button)
-            textSize = 12f
+            textSize = 11f
             visibility = GONE
             gravity = Gravity.CENTER
             setTextColor(ContextCompat.getColor(context, R.color.th_key_fg))
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
             setOnClickListener { onUndoClicked?.invoke() }
         }
-        addView(undoBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
-            marginStart = dp(4)
+        addView(undoBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply {
+            marginStart = dp(2)
+        })
+
+        clipboardBtn = TextView(context).apply {
+            text = "📋"
+            textSize = 14f
+            gravity = Gravity.CENTER
+            contentDescription = "クリップボード"
+            setOnClickListener { onOpenClipboardClicked?.invoke() }
+        }
+        addView(clipboardBtn, LayoutParams(dp(30), dp(32)).apply {
+            marginStart = dp(2)
         })
 
         commitBtn = TextView(context).apply {
             text = context.getString(R.string.commit_button)
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(ContextCompat.getColor(context, R.color.th_key_accent_fg))
             background = RoundedPillDrawable(
                 ContextCompat.getColor(context, R.color.th_key_accent_bg),
-                dp(18).toFloat()
+                dp(16).toFloat()
             )
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener { onCommitClicked?.invoke() }
         }
-        addView(commitBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
-            marginStart = dp(6)
+        addView(commitBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply {
+            marginStart = dp(4)
         })
     }
 
@@ -141,20 +154,45 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
             englishChip.visibility = GONE
         }
         undoBtn.visibility = if (showUndo && state.displayText.isEmpty()) VISIBLE else GONE
+        clipboardBtn.visibility = if (state.displayText.isEmpty()) VISIBLE else GONE
+        commitBtn.visibility = VISIBLE
         commitBtn.alpha = if (state.displayText.isNotEmpty()) 1.0f else 0.45f
         textCanvas.hintText = if (isEnglish12Key) {
             "12キー英語 — あa長押しでQWERTY"
         } else {
-            "上: 読みの区切り(｜)編集 ／ 下: 変換候補タップ"
+            "上: 読みの区切り(｜) ／ 下: 変換タップ"
         }
         val shouldScrollRight = state.reading.length > lastReadingLen
         lastReadingLen = state.reading.length
+        textCanvas.clearDeleteSweepPreview()
         textCanvas.setConversion(state.reading, state.displayText, state.segments)
         if (shouldScrollRight) {
             scrollView.post {
                 scrollView.fullScroll(View.FOCUS_RIGHT)
             }
         }
+    }
+
+    fun showDeleteSweepPreview(fullText: String, deleteCharCount: Int, direction: DeleteSweepDirection) {
+        englishChip.visibility = GONE
+        undoBtn.visibility = GONE
+        clipboardBtn.visibility = GONE
+        commitBtn.visibility = GONE
+        val focusX = textCanvas.showDeleteSweepPreview(fullText, deleteCharCount, direction)
+        scrollView.post {
+            val viewW = scrollView.width
+            if (viewW > 0) {
+                val target = (focusX - viewW * 0.55f).toInt().coerceAtLeast(0)
+                scrollView.scrollTo(target, 0)
+            } else {
+                scrollView.fullScroll(if (direction == DeleteSweepDirection.BACKWARD) View.FOCUS_RIGHT else View.FOCUS_LEFT)
+            }
+        }
+    }
+
+    fun clearDeleteSweepPreview() {
+        textCanvas.clearDeleteSweepPreview()
+        commitBtn.visibility = VISIBLE
     }
 
     private fun dp(v: Int): Int =
@@ -169,7 +207,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
 private class ConversionStripCanvas(context: Context) : View(context) {
     var onTapReadingBoundary: ((Int) -> Unit)? = null
     var onTapSegment: ((segIdx: Int, screenX: Int) -> Unit)? = null
-    var hintText: String = "上: 読みの区切り(｜)編集 ／ 下: 変換候補タップ"
+    var hintText: String = "上: 読みの区切り(｜) ／ 下: 変換タップ"
 
     private data class SegColLayout(
         val colLeft: Float,
@@ -187,35 +225,67 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     private var segmentCols: List<SegmentColumnBounds> = emptyList()
     private var contentEndX: Float = 0f
 
+    private var sweepMode: Boolean = false
+    private var sweepText: String = ""
+    private var sweepDeleteCount: Int = 0
+    private var sweepDir: DeleteSweepDirection = DeleteSweepDirection.BACKWARD
+    private var sweepContentWidth: Float = 0f
+
     private val density = resources.displayMetrics.density
-    private val sp19 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 19f, resources.displayMetrics)
-    private val sp12 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
+    private val sp16 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics)
+    private val sp11 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, resources.displayMetrics)
+    private val sp105 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, resources.displayMetrics)
 
     private val surfacePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_fg)
-        textSize = sp19
+        textSize = sp16
         textAlign = Paint.Align.CENTER
     }
     private val readingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
-        textSize = sp12
+        textSize = sp11
         textAlign = Paint.Align.LEFT
     }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
-        textSize = sp12
+        textSize = sp11
+    }
+    private val sweepHintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFC5221F.toInt()
+        textSize = sp105
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.LEFT
+    }
+    private val sweepKeepPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_fg)
+        textSize = sp16
+        textAlign = Paint.Align.LEFT
+    }
+    private val sweepDelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFB31412.toInt()
+        textSize = sp16
+        textAlign = Paint.Align.LEFT
+        isStrikeThruText = true
+    }
+    private val sweepDelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFAD2CF.toInt()
+    }
+    private val sweepCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF1A73E8.toInt()
+        strokeWidth = 2.2f * density
+        strokeCap = Paint.Cap.ROUND
     }
     private val topStripBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x121A73E8
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_divider)
-        strokeWidth = 2.6f * density
+        strokeWidth = 2.0f * density
         strokeCap = Paint.Cap.ROUND
     }
     private val splitHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
-        alpha = 115
+        alpha = 110
     }
     private val segBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_bg)
@@ -225,14 +295,14 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     private var downX = 0f
     private var downY = 0f
     private val touchSlop = 14f * density
-    private val padH = 8f * density
-    private val colPadH = 4f * density
-    private val minColW = 26f * density
-    private val readingCharGap = 3.5f * density
-    private val segDividerGap = 14f * density
-    private val existingDividerRadiusPx = 18f * density
-    private val gapSnapRadiusPx = 22f * density
-    private val segmentTapPadPx = 6f * density
+    private val padH = 4f * density
+    private val colPadH = 2.5f * density
+    private val minColW = 18f * density
+    private val readingCharGap = 1.5f * density
+    private val segDividerGap = 7f * density
+    private val existingDividerRadiusPx = 14f * density
+    private val gapSnapRadiusPx = 16f * density
+    private val segmentTapPadPx = 3.5f * density
 
     fun setConversion(reading: String, text: String, segs: List<LiveSegment>) {
         readingText = reading
@@ -240,6 +310,48 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         recomputeLayout(segs)
         requestLayout()
         invalidate()
+    }
+
+    fun showDeleteSweepPreview(fullText: String, deleteCharCount: Int, direction: DeleteSweepDirection): Float {
+        sweepMode = true
+        sweepText = fullText
+        sweepDeleteCount = deleteCharCount.coerceIn(0, fullText.length)
+        sweepDir = direction
+        val disp = fullText.replace('\n', '↵')
+        val totalTextW = sweepKeepPaint.measureText(disp)
+        val statusText = sweepStatusText()
+        val statusW = sweepHintPaint.measureText(statusText)
+        sweepContentWidth = maxOf(totalTextW, statusW) + padH * 2f + 16f * density
+        val focusX = when (direction) {
+            DeleteSweepDirection.BACKWARD -> {
+                val cut = (disp.length - sweepDeleteCount).coerceIn(0, disp.length)
+                padH + 4f * density + sweepKeepPaint.measureText(disp, 0, cut)
+            }
+            DeleteSweepDirection.FORWARD -> {
+                val cut = sweepDeleteCount.coerceIn(0, disp.length)
+                padH + 4f * density + sweepKeepPaint.measureText(disp, 0, cut)
+            }
+        }
+        requestLayout()
+        invalidate()
+        return focusX
+    }
+
+    fun clearDeleteSweepPreview() {
+        if (!sweepMode) return
+        sweepMode = false
+        sweepText = ""
+        sweepDeleteCount = 0
+        sweepContentWidth = 0f
+        requestLayout()
+        invalidate()
+    }
+
+    private fun sweepStatusText(): String = when {
+        sweepText.isEmpty() -> "削除する文字がありません"
+        sweepDeleteCount == 0 -> "削除キャンセル（離しても消えません）"
+        sweepDir == DeleteSweepDirection.BACKWARD -> "← スワイプで前削除・離すと ${sweepDeleteCount}文字を削除"
+        else -> "← スワイプで後削除・離すとカーソル後 ${sweepDeleteCount}文字を削除"
     }
 
     private fun recomputeLayout(segs: List<LiveSegment>) {
@@ -314,14 +426,22 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val minW = if (displayText.isEmpty() && readingText.isEmpty()) (220f * density).toInt() else 0
         val h = MeasureSpec.getSize(heightMeasureSpec)
+        if (sweepMode) {
+            setMeasuredDimension(maxOf((180f * density).toInt(), sweepContentWidth.toInt()), h)
+            return
+        }
+        val minW = if (displayText.isEmpty() && readingText.isEmpty()) (180f * density).toInt() else 0
         setMeasuredDimension(maxOf(minW, contentEndX.toInt()), h)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val h = height.toFloat()
+        if (sweepMode) {
+            drawDeleteSweep(canvas, h)
+            return
+        }
         if (segLayouts.isEmpty()) {
             val fm = hintPaint.fontMetrics
             canvas.drawText(hintText, padH, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, hintPaint)
@@ -330,8 +450,8 @@ private class ConversionStripCanvas(context: Context) : View(context) {
 
         val splitY = h * 0.44f
         val topCy = (splitY + 1f * density) * 0.5f
-        val botTop = splitY + 2f * density
-        val botBottom = h - 2f * density
+        val botTop = splitY + 1.5f * density
+        val botBottom = h - 1.5f * density
         val botCy = (botTop + botBottom) * 0.5f
 
         val readFm = readingPaint.fontMetrics
@@ -342,8 +462,8 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         // Subtle tinted strip behind the TOP reading/boundary zone.
         val firstLeft = segLayouts.first().colLeft
         val lastRight = segLayouts.last().colRight
-        reusableRect.set(firstLeft - 2f * density, 2f * density, lastRight + 2f * density, splitY - 2f * density)
-        canvas.drawRoundRect(reusableRect, 6f * density, 6f * density, topStripBgPaint)
+        reusableRect.set(firstLeft - 2f * density, 1.5f * density, lastRight + 2f * density, splitY - 1.5f * density)
+        canvas.drawRoundRect(reusableRect, 5f * density, 5f * density, topStripBgPaint)
 
         // Draw each segment column: reading text on top, clean rounded candidate pill on bottom.
         for (col in segLayouts) {
@@ -353,24 +473,88 @@ private class ConversionStripCanvas(context: Context) : View(context) {
                 rx += col.readCharWidths[k]
                 if (k < col.readText.length - 1) {
                     val dotX = rx + readingCharGap * 0.5f
-                    canvas.drawCircle(dotX, topCy, 1.3f * density, splitHintPaint)
+                    canvas.drawCircle(dotX, topCy, 1.1f * density, splitHintPaint)
                     rx += readingCharGap
                 }
             }
 
             reusableRect.set(col.colLeft, botTop, col.colRight, botBottom)
-            canvas.drawRoundRect(reusableRect, 8f * density, 8f * density, segBgPaint)
+            canvas.drawRoundRect(reusableRect, 7f * density, 7f * density, segBgPaint)
             canvas.drawText(col.surface, (col.colLeft + col.colRight) * 0.5f, surfBase, surfacePaint)
         }
 
         // Bold vertical `|` dividers strictly inside the TOP reading zone.
         for (slot in readingSlots) {
             if (!slot.isExistingDivider) continue
-            canvas.drawLine(slot.x, 4f * density, slot.x, splitY - 4f * density, dividerPaint)
+            canvas.drawLine(slot.x, 3.5f * density, slot.x, splitY - 3.5f * density, dividerPaint)
+        }
+    }
+
+    private fun drawDeleteSweep(canvas: Canvas, h: Float) {
+        val splitY = h * 0.38f
+        val topCy = (splitY + 1f * density) * 0.5f
+        val botTop = splitY + 1.5f * density
+        val botBottom = h - 2f * density
+        val botCy = (botTop + botBottom) * 0.5f
+
+        val isCancelOrEmpty = sweepText.isEmpty() || sweepDeleteCount == 0
+        sweepHintPaint.color = if (isCancelOrEmpty) {
+            ContextCompat.getColor(context, R.color.th_key_sub)
+        } else {
+            0xFFC5221F.toInt()
+        }
+        val hintFm = sweepHintPaint.fontMetrics
+        canvas.drawText(
+            sweepStatusText(),
+            padH + 2f * density,
+            topCy - (hintFm.ascent + hintFm.descent) * 0.5f,
+            sweepHintPaint
+        )
+
+        val disp = sweepText.replace('\n', '↵')
+        if (disp.isEmpty()) return
+
+        val fm = sweepKeepPaint.fontMetrics
+        val base = botCy - (fm.ascent + fm.descent) * 0.5f
+        var x = padH + 4f * density
+
+        if (sweepDir == DeleteSweepDirection.BACKWARD) {
+            val cut = (disp.length - sweepDeleteCount).coerceIn(0, disp.length)
+            if (cut > 0) {
+                val kept = disp.substring(0, cut)
+                canvas.drawText(kept, x, base, sweepKeepPaint)
+                x += sweepKeepPaint.measureText(kept)
+            }
+            if (cut < disp.length) {
+                val del = disp.substring(cut)
+                val delW = sweepDelPaint.measureText(del)
+                reusableRect.set(x - 1f * density, botTop + 1f * density, x + delW + 1f * density, botBottom - 1f * density)
+                canvas.drawRoundRect(reusableRect, 5f * density, 5f * density, sweepDelBgPaint)
+                canvas.drawText(del, x, base, sweepDelPaint)
+                x += delW
+            }
+            canvas.drawLine(x + 2f * density, botTop + 2f * density, x + 2f * density, botBottom - 2f * density, sweepCursorPaint)
+        } else {
+            val cut = sweepDeleteCount.coerceIn(0, disp.length)
+            canvas.drawLine(x, botTop + 2f * density, x, botBottom - 2f * density, sweepCursorPaint)
+            x += 3f * density
+            if (cut > 0) {
+                val del = disp.substring(0, cut)
+                val delW = sweepDelPaint.measureText(del)
+                reusableRect.set(x - 1f * density, botTop + 1f * density, x + delW + 1f * density, botBottom - 1f * density)
+                canvas.drawRoundRect(reusableRect, 5f * density, 5f * density, sweepDelBgPaint)
+                canvas.drawText(del, x, base, sweepDelPaint)
+                x += delW
+            }
+            if (cut < disp.length) {
+                val kept = disp.substring(cut)
+                canvas.drawText(kept, x, base, sweepKeepPaint)
+            }
         }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (sweepMode) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x

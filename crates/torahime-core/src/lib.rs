@@ -200,6 +200,10 @@ impl ToraHimeEngine {
         self.mitsume.is_neural_loaded()
     }
 
+    pub fn is_mitsume_dict_loaded(&self) -> bool {
+        self.mitsume.has_full_dict()
+    }
+
     pub fn is_nagamochi_loaded(&self) -> bool {
         self.nagamochi.is_some()
     }
@@ -484,6 +488,33 @@ impl ToraHimeEngine {
                 }
             }
             EngineMode::Hybrid => {
+                if !self.mitsume.has_full_dict() && allow_nagamochi {
+                    if let Some(ref mut ng) = self.nagamochi {
+                        let kata = hira_to_kata(&self.reading);
+                        let gen = ng.generate(
+                            &kata,
+                            &self.left_context,
+                            &self.right_context,
+                            r_len * 3 + 8,
+                            self.hybrid_cfg.nagamochi_budget_ms,
+                        );
+                        used_nagamochi = true;
+                        used_rag = gen.used_correction_rag;
+                        let segs = segment_surface_with_reading(
+                            &self.reading,
+                            &gen.text,
+                            &self.display_pinned,
+                            &self.display_forbidden,
+                        );
+                        return self.finalize_live_state(
+                            segs,
+                            false,
+                            used_nagamochi,
+                            used_rag,
+                            start.elapsed().as_micros() as u64,
+                        );
+                    }
+                }
                 let conv = self.mitsume.convert(
                     &self.reading,
                     &self.left_context,

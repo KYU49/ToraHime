@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import icu.ejapon.torahime.clipboard.ClipboardStore
 import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.EngineMode
 import icu.ejapon.torahime.model.KeyAction
@@ -28,6 +29,9 @@ import icu.ejapon.torahime.settings.ModelManager
 import icu.ejapon.torahime.settings.PrefsStore
 import icu.ejapon.torahime.settings.SettingsActivity
 import icu.ejapon.torahime.ui.CandidatePopupWindow
+import icu.ejapon.torahime.ui.ClipboardPanelView
+import icu.ejapon.torahime.ui.DeleteSweepCalculator
+import icu.ejapon.torahime.ui.DeleteSweepDirection
 import icu.ejapon.torahime.ui.EmojiSymbolPanelView
 import icu.ejapon.torahime.ui.Flick12KeyView
 import icu.ejapon.torahime.ui.LiveConversionBarView
@@ -46,7 +50,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class ToraHimeImeService : InputMethodService() {
 
-    private enum class PanelMode { TWELVE_KEY_JA, TWELVE_KEY_EN, QWERTY, SYMBOLS, EMOJI }
+    private enum class PanelMode { TWELVE_KEY_JA, TWELVE_KEY_EN, QWERTY, SYMBOLS, EMOJI, CLIPBOARD }
 
     private val engineExec = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -54,10 +58,12 @@ class ToraHimeImeService : InputMethodService() {
 
     private lateinit var prefs: PrefsStore
     private lateinit var modelManager: ModelManager
+    private lateinit var clipboardStore: ClipboardStore
     private lateinit var barView: LiveConversionBarView
     private lateinit var flick12KeyView: Flick12KeyView
     private lateinit var qwertyGlideView: QwertyGlideView
     private lateinit var emojiSymbolPanel: EmojiSymbolPanelView
+    private lateinit var clipboardPanel: ClipboardPanelView
     private lateinit var bodyContainer: FrameLayout
     private lateinit var candidatePopup: CandidatePopupWindow
 
@@ -72,6 +78,10 @@ class ToraHimeImeService : InputMethodService() {
     private var lastSetComposingLen = -1
     private var expectingSelectionSelfUpdate = false
     private var hasPendingComposing = false
+
+    private var sweepDir: DeleteSweepDirection? = null
+    private var sweepBuffer: String = ""
+    private var sweepSelectedChars: Int = 0
 
     private val refineRunnable = Runnable {
         val gen = inputGen.get()
@@ -90,6 +100,8 @@ class ToraHimeImeService : InputMethodService() {
         super.onCreate()
         prefs = PrefsStore(this)
         modelManager = ModelManager(this)
+        clipboardStore = ClipboardStore(this, prefs)
+        clipboardStore.startListening()
         candidatePopup = CandidatePopupWindow(this)
         initEngineAsync()
     }
@@ -194,8 +206,13 @@ class ToraHimeImeService : InputMethodService() {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.showInputMethodPicker()
             }
+            onOpenClipboardClicked = {
+                clipboardStore.syncFromSystemClipboard()
+                clipboardPanel.refresh(clipboardStore.getEntries(), prefs.clipboardPolicy())
+                showPanel(PanelMode.CLIPBOARD)
+            }
         }
-        root.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)))
+        root.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)))
 
         val kbHeight = dp(248)
         bodyContainer = FrameLayout(this)
@@ -203,6 +220,9 @@ class ToraHimeImeService : InputMethodService() {
         flick12KeyView = Flick12KeyView(this).apply {
             onKeyAction = ::handleAction
             onLongPressAction = ::handleAction
+            onDeleteSweepStart = ::startDeleteSweep
+            onDeleteSweepMove = ::updateDeleteSweep
+            onDeleteSweepEnd = ::finishDeleteSweep
             onDistortionUpdated = {
                 engineExec.execute {
                     if (ToraHimeNative.ensureLoaded()) {
@@ -214,6 +234,9 @@ class ToraHimeImeService : InputMethodService() {
         qwertyGlideView = QwertyGlideView(this).apply {
             onKeyAction = ::handleAction
             onLongPressAction = ::handleAction
+            onDeleteSweepStart = ::startDeleteSweep
+            onDeleteSweepMove = ::updateDeleteSweep
+            onDeleteSweepEnd = ::finishDeleteSweep
             onGlidePoints = { pointsJson ->
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = inputGen.incrementAndGet()
@@ -243,10 +266,37 @@ class ToraHimeImeService : InputMethodService() {
             onBackspace = { handleBackspace() }
             onClose = { showPanel(activeKeyboardMode) }
         }
+        clipboardPanel = ClipboardPanelView(this).apply {
+            onInsertText = { txt ->
+                if (currentState.reading.isNotEmpty() || currentState.displayText.isNotEmpty()) {
+                    commitCurrent {
+                        currentInputConnection?.commitText(txt, 1)
+                        showPanel(activeKeyboardMode)
+                    }
+                } else {
+                    currentInputConnection?.commitText(txt, 1)
+                    showPanel(activeKeyboardMode)
+                }
+            }
+            onTogglePin = { id ->
+                val updated = clipboardStore.togglePin(id)
+                refresh(updated, prefs.clipboardPolicy())
+            }
+            onDeleteItem = { id ->
+                val updated = clipboardStore.delete(id)
+                refresh(updated, prefs.clipboardPolicy())
+            }
+            onClearUnpinned = {
+                val updated = clipboardStore.clearUnpinned()
+                refresh(updated, prefs.clipboardPolicy())
+            }
+            onClose = { showPanel(activeKeyboardMode) }
+        }
 
         bodyContainer.addView(flick12KeyView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
         bodyContainer.addView(qwertyGlideView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
         bodyContainer.addView(emojiSymbolPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
+        bodyContainer.addView(clipboardPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
         root.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kbHeight))
 
         reloadLayoutsFromPrefs()
@@ -266,12 +316,23 @@ class ToraHimeImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         reloadLayoutsFromPrefs()
         syncSurroundingContext()
+        clipboardStore.syncFromSystemClipboard()
         val mode = prefs.engineMode
         val incog = prefs.incognitoMode
+        val hasLexicon = modelManager.isLexiconDownloaded()
+        val bestMitsumeDir = if (hasLexicon) modelManager.findBestMitsumeDir() else null
         engineExec.execute {
             if (ToraHimeNative.ensureLoaded()) {
                 ToraHimeNative.setMode(mode.wireName)
                 ToraHimeNative.setIncognito(incog)
+                if (bestMitsumeDir != null) {
+                    val status = runCatching {
+                        org.json.JSONObject(ToraHimeNative.getStatusJson())
+                    }.getOrNull()
+                    if (status?.optBoolean("mitsume_dict_loaded", false) != true) {
+                        ToraHimeNative.loadMitsume(bestMitsumeDir.absolutePath)
+                    }
+                }
             }
         }
     }
@@ -314,6 +375,9 @@ class ToraHimeImeService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        if (sweepDir != null) {
+            finishDeleteSweep(cancelled = true)
+        }
         mainHandler.removeCallbacks(refineRunnable)
         inputGen.incrementAndGet()
         candidatePopup.dismiss()
@@ -321,6 +385,7 @@ class ToraHimeImeService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        clipboardStore.stopListening()
         mainHandler.removeCallbacks(refineRunnable)
         inputGen.incrementAndGet()
         candidatePopup.dismiss()
@@ -441,8 +506,61 @@ class ToraHimeImeService : InputMethodService() {
         qwertyGlideView.visibility = if (mode == PanelMode.QWERTY) View.VISIBLE else View.GONE
         emojiSymbolPanel.visibility =
             if (mode == PanelMode.SYMBOLS || mode == PanelMode.EMOJI) View.VISIBLE else View.GONE
+        clipboardPanel.visibility = if (mode == PanelMode.CLIPBOARD) View.VISIBLE else View.GONE
         if (mode == PanelMode.SYMBOLS) emojiSymbolPanel.showMode(false)
         if (mode == PanelMode.EMOJI) emojiSymbolPanel.showMode(true)
+    }
+
+    private fun startDeleteSweep(dir: DeleteSweepDirection) {
+        mainHandler.removeCallbacks(refineRunnable)
+        candidatePopup.dismiss()
+        sweepDir = dir
+        val ic = currentInputConnection
+        sweepBuffer = when (dir) {
+            DeleteSweepDirection.BACKWARD -> ic?.getTextBeforeCursor(80, 0)?.toString().orEmpty()
+            DeleteSweepDirection.FORWARD -> ic?.getTextAfterCursor(80, 0)?.toString().orEmpty()
+        }
+        val stepPx = 18f * resources.displayMetrics.density
+        sweepSelectedChars = DeleteSweepCalculator.computeDeleteCharCount(sweepBuffer, 0f, stepPx, dir)
+        barView.showDeleteSweepPreview(sweepBuffer, sweepSelectedChars, dir)
+    }
+
+    private fun updateDeleteSweep(deltaPx: Float) {
+        val dir = sweepDir ?: return
+        val stepPx = 18f * resources.displayMetrics.density
+        val nextCount = DeleteSweepCalculator.computeDeleteCharCount(sweepBuffer, deltaPx, stepPx, dir)
+        if (nextCount != sweepSelectedChars) {
+            sweepSelectedChars = nextCount
+            barView.showDeleteSweepPreview(sweepBuffer, sweepSelectedChars, dir)
+        }
+    }
+
+    private fun finishDeleteSweep(cancelled: Boolean) {
+        val dir = sweepDir ?: return
+        val count = sweepSelectedChars
+        sweepDir = null
+        sweepBuffer = ""
+        sweepSelectedChars = 0
+        barView.clearDeleteSweepPreview()
+
+        val hadComposing = currentState.displayText.isNotEmpty() || currentState.reading.isNotEmpty() || hasPendingComposing
+        if (!cancelled && count > 0) {
+            val ic = currentInputConnection
+            if (hadComposing) {
+                cancelComposingLocalAndNative(finishInInputConnection = true)
+            }
+            if (dir == DeleteSweepDirection.BACKWARD) {
+                ic?.deleteSurroundingText(count, 0)
+            } else {
+                ic?.deleteSurroundingText(0, count)
+            }
+            syncSurroundingContext()
+            if (!hadComposing) {
+                barView.updateState(currentState, hasUndoableCommit, activeKeyboardMode == PanelMode.TWELVE_KEY_EN)
+            }
+        } else {
+            barView.updateState(currentState, hasUndoableCommit, activeKeyboardMode == PanelMode.TWELVE_KEY_EN)
+        }
     }
 
     private fun syncSurroundingContext() {
@@ -629,7 +747,13 @@ class ToraHimeImeService : InputMethodService() {
                 }
             }
         } else {
-            currentInputConnection?.deleteSurroundingText(1, 0)
+            val ic = currentInputConnection
+            val sel = ic?.getSelectedText(0)
+            if (!sel.isNullOrEmpty()) {
+                ic.commitText("", 1)
+            } else {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            }
         }
     }
 
@@ -682,6 +806,10 @@ class ToraHimeImeService : InputMethodService() {
                 ic.setComposingText(state.displayText, 1)
             }
         } else {
+            // Clear composing text explicitly before finishComposingText(), otherwise the last char gets committed!
+            if (prevDisplay.isNotEmpty() || lastSetComposingLen > 0) {
+                ic.setComposingText("", 1)
+            }
             expectingSelectionSelfUpdate = false
             hasPendingComposing = false
             lastSetComposingLen = -1

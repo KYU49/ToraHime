@@ -27,6 +27,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import icu.ejapon.torahime.R
+import icu.ejapon.torahime.clipboard.ClipboardLimitMode
+import icu.ejapon.torahime.clipboard.ClipboardStore
 import icu.ejapon.torahime.model.EngineMode
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +93,7 @@ class SettingsActivity : AppCompatActivity() {
         addEngineModeCard(root)
         addKeyboardCustomizeCard(root)
         addHistoryPrivacyCard(root)
+        addClipboardCard(root)
         addAdvancedJsonSection(root)
 
         val scroll = ScrollView(this).apply {
@@ -116,10 +119,16 @@ class SettingsActivity : AppCompatActivity() {
         val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.startsWith("$packageName/") == true
         val modelsReady = modelManager.isRecommendedReady()
+        val hasLexicon = modelManager.isLexiconDownloaded()
 
         val (msg, bg, fg) = when {
             !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
             !selected -> Triple("あと2ステップ：「キーボードを切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
+            !hasLexicon && modelManager.hasAnyMitsumeWeights() -> Triple(
+                "変換辞書(lexicon.dict)が未取得です！下のおすすめセットボタンから追加ダウンロードすると漢字変換と自動区切りが有効になります",
+                0xFFD3E3FD.toInt(),
+                0xFF0B57D0.toInt()
+            )
             !modelsReady -> Triple("あと1ステップ：下のおすすめモデルセットをダウンロードするとAI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
             else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
         }
@@ -163,10 +172,10 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun addRecommendedModelsCard(parent: LinearLayout) {
         val card = makeCard("2. AI変換モデル（迷ったらおすすめセット）")
-        card.addView(caption("初回は「Mitsume v1 Nano + Nagamochi v1 Q5_K_M」の2つ（合計 約95 MB）を入れれば、高速変換と文脈・履歴学習の両方が使えます。重みはGit/APKに含めず端末内に直接保存されます。"))
+        card.addView(caption("初回は「Mitsume v1 Nano（辞書 lexicon.dict 込み 約170 MB）+ Nagamochi v1 Q5_K_M（約76 MB）」の合計 約250 MB を入れれば、本格的な漢字変換・自動文節区切り・文脈学習がすべて使えます。重みと辞書はGit/APKに含めず端末内に直接保存されます。"))
 
         bundleBtn = Button(this).apply {
-            text = "おすすめセットをまとめてダウンロード（約95 MB）"
+            text = "おすすめセットをまとめてダウンロード（辞書込み 約250 MB）"
             setOnClickListener { downloadRecommendedBundle() }
         }
         bundleStatus = TextView(this).apply {
@@ -220,8 +229,23 @@ class SettingsActivity : AppCompatActivity() {
     private fun refreshModelUi() {
         if (!::modelCardsHost.isInitialized) return
         val ready = modelManager.isRecommendedReady()
-        bundleBtn.text = if (ready) "おすすめセットを再読み込み" else "おすすめセットをまとめてダウンロード（約95 MB）"
-        bundleStatus.text = if (ready) "おすすめセット：準備完了（Nano + Nagamochi）" else "おすすめセット：未完了"
+        val nagamochi = modelManager.recommendedModels().firstOrNull { it.isNagamochiGguf }
+        val onlyMissingLexicon = !ready &&
+            nagamochi != null &&
+            modelManager.isDownloaded(nagamochi) &&
+            modelManager.hasAnyMitsumeWeights() &&
+            !modelManager.isLexiconDownloaded()
+
+        bundleBtn.text = when {
+            ready -> "おすすめセットを再読み込み"
+            onlyMissingLexicon -> "不足している変換辞書(約151 MB)をダウンロード"
+            else -> "おすすめセットをまとめてダウンロード（辞書込み 約250 MB）"
+        }
+        bundleStatus.text = when {
+            ready -> "おすすめセット：準備完了（Nano + 統合辞書 + Nagamochi）"
+            onlyMissingLexicon -> "おすすめセット：変換辞書(lexicon.dict)のみ未取得"
+            else -> "おすすめセット：未完了"
+        }
 
         modelCardsHost.removeAllViews()
         for (spec in modelManager.recommendedModels()) {
@@ -479,6 +503,125 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
+        parent.addView(card, cardLayoutParams())
+    }
+
+    private fun addClipboardCard(parent: LinearLayout) {
+        val card = makeCard("6. クリップボード履歴")
+        val clipStore = ClipboardStore(this, prefs)
+
+        val enableSwitch = Switch(this).apply {
+            text = "クリップボード履歴を保存"
+            isChecked = prefs.clipboardEnabled
+            setOnCheckedChangeListener { _, checked -> prefs.clipboardEnabled = checked }
+        }
+        card.addView(enableSwitch)
+
+        val modeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        val rbDuration = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "期間で保存"
+            isChecked = prefs.clipboardLimitMode == ClipboardLimitMode.DURATION
+        }
+        val rbCount = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "個数で制限"
+            isChecked = prefs.clipboardLimitMode == ClipboardLimitMode.COUNT
+        }
+        modeGroup.addView(rbDuration, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modeGroup.addView(rbCount, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(modeGroup)
+
+        val durLabels = listOf("1時間", "24時間", "7日間", "30日間")
+        val durValues = listOf(60L, 1440L, 10080L, 43200L)
+        val durRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        durRow.addView(TextView(this).apply {
+            text = "保存期間："
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+        })
+        val durSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, durLabels)
+            val idx = durValues.indexOf(prefs.clipboardRetentionMinutes).coerceAtLeast(1)
+            setSelection(idx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    prefs.clipboardRetentionMinutes = durValues[pos]
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        durRow.addView(durSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(durRow)
+
+        val cntLabels = listOf("10件", "20件", "50件", "100件")
+        val cntValues = listOf(10, 20, 50, 100)
+        val cntRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        cntRow.addView(TextView(this).apply {
+            text = "保存件数："
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+        })
+        val cntSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, cntLabels)
+            val idx = cntValues.indexOf(prefs.clipboardMaxCount).coerceAtLeast(1)
+            setSelection(idx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    prefs.clipboardMaxCount = cntValues[pos]
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        cntRow.addView(cntSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(cntRow)
+
+        fun syncModeVisibility(mode: ClipboardLimitMode) {
+            durRow.visibility = if (mode == ClipboardLimitMode.DURATION) View.VISIBLE else View.GONE
+            cntRow.visibility = if (mode == ClipboardLimitMode.COUNT) View.VISIBLE else View.GONE
+        }
+        syncModeVisibility(prefs.clipboardLimitMode)
+
+        rbDuration.setOnClickListener {
+            prefs.clipboardLimitMode = ClipboardLimitMode.DURATION
+            syncModeVisibility(ClipboardLimitMode.DURATION)
+        }
+        rbCount.setOnClickListener {
+            prefs.clipboardLimitMode = ClipboardLimitMode.COUNT
+            syncModeVisibility(ClipboardLimitMode.COUNT)
+        }
+
+        card.addView(caption("📌 ピン留めした項目は期間・個数制限の対象外となり長期保存されます。機密指定されたコピーやシークレットモード中は自動保存されません。"))
+
+        val clearRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        clearRow.addView(Button(this).apply {
+            text = "ピン留め以外を消去"
+            setOnClickListener {
+                clipStore.clearUnpinned()
+                toast("ピン留め以外の履歴を消去しました")
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        clearRow.addView(Button(this).apply {
+            text = "すべて消去"
+            setOnClickListener {
+                clipStore.clearAll()
+                toast("クリップボード履歴をすべて消去しました")
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        card.addView(clearRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+
         parent.addView(card, cardLayoutParams())
     }
 

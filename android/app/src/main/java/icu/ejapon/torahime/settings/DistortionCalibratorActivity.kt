@@ -4,6 +4,7 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -29,8 +30,8 @@ import org.json.JSONObject
 
 /**
  * Guided typing auto-calibrator for per-key 12-key flick distortion.
- * Prompts the user to type/flick specific characters, records raw touch offsets & vectors,
- * fits the Power-Voronoi + twist profile via Rust `fitDistortionFromStrokesJson`,
+ * Prompts the user to type/flick specific characters (Full 46-char course by default),
+ * rejects obviously wrong-key or wrong-direction swipes, fits Power-Voronoi + twist via Rust,
  * and previews the resulting warped outer borders & tilted character labels immediately.
  */
 class DistortionCalibratorActivity : AppCompatActivity() {
@@ -47,6 +48,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
     private lateinit var promptCounter: TextView
     private lateinit var promptCharView: TextView
     private lateinit var promptHintView: TextView
+    private lateinit var promptErrorView: TextView
     private lateinit var promptProgress: ProgressBar
     private lateinit var captureCard: LinearLayout
     private lateinit var capturePad: Flick12KeyView
@@ -60,6 +62,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
 
     private val quickCourse = "あいうえおかきくけこさしすせそやゆよわをんー"
     private val fullCourse = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんー"
+    private var currentCourseChars: String = fullCourse
 
     private var prompts: List<PromptItem> = emptyList()
     private var promptIdx: Int = 0
@@ -102,21 +105,21 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         root.addView(header)
 
         root.addView(TextView(this).apply {
-            text = "表示された文字をいつも通りの持ち方で入力するだけで、押し位置のズレやフリックの傾きを自動調整します。調整後はキー外枠の形や文字の傾きにも反映されます。"
+            text = "表示された文字をいつも通りの持ち方で入力するだけで、押し位置のズレやフリックの傾きを自動調整します。明らかに違うキーや方向の入力はエラーとなりやり直しになります。"
             textSize = 13f
             setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_sub))
             setPadding(dp(4), dp(4), dp(4), dp(12))
         })
 
-        // Course selector
+        // Course selector (Full 46 chars first as default)
         val courseRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        courseRow.addView(Button(this).apply {
+            text = "フル (46文字・基本)"
+            setOnClickListener { startCourse(fullCourse) }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(4) })
         courseRow.addView(Button(this).apply {
             text = "クイック (22文字)"
             setOnClickListener { startCourse(quickCourse) }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        courseRow.addView(Button(this).apply {
-            text = "フル (46文字)"
-            setOnClickListener { startCourse(fullCourse) }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
         root.addView(courseRow)
 
@@ -144,7 +147,16 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             textSize = 14f
             setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_fg))
             gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, dp(8))
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        promptErrorView = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(0xFFC5221F.toInt())
+            background = EdgeToEdgeHelper.roundedCard(0xFFFCE8E6.toInt(), dp(8).toFloat())
+            setPadding(dp(10), dp(6), dp(10), dp(6))
         }
         promptProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -158,7 +170,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         val padActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         padActions.addView(Button(this).apply {
             text = "やり直す"
-            setOnClickListener { startCourse(if (prompts.size > 30) fullCourse else quickCourse) }
+            setOnClickListener { startCourse(currentCourseChars) }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         padActions.addView(Button(this).apply {
             text = "ここまでで計算"
@@ -168,6 +180,10 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         captureCard.addView(promptCounter)
         captureCard.addView(promptCharView)
         captureCard.addView(promptHintView)
+        captureCard.addView(promptErrorView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
         captureCard.addView(promptProgress, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -222,7 +238,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         ))
         resultCard.addView(Button(this).apply {
             text = "再計測する"
-            setOnClickListener { startCourse(quickCourse) }
+            setOnClickListener { startCourse(currentCourseChars) }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -336,7 +352,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         EdgeToEdgeHelper.enable(this, scroll)
 
         loadCurrentProfileIntoPreview()
-        startCourse(quickCourse)
+        startCourse(fullCourse)
     }
 
     private fun buildPrompts(chars: String): List<PromptItem> {
@@ -361,9 +377,11 @@ class DistortionCalibratorActivity : AppCompatActivity() {
     }
 
     private fun startCourse(chars: String) {
+        currentCourseChars = chars
         prompts = buildPrompts(chars)
         promptIdx = 0
         recordedStrokes.clear()
+        promptErrorView.visibility = View.GONE
         captureCard.visibility = View.VISIBLE
         renderCurrentPrompt()
     }
@@ -386,6 +404,20 @@ class DistortionCalibratorActivity : AppCompatActivity() {
 
     private fun handleCapturedStroke(tx: Float, ty: Float, dx: Float, dy: Float) {
         val p = prompts.getOrNull(promptIdx) ?: return
+        val expectedKey = layoutSpec.findKey(p.expectedKeyId)
+        if (expectedKey != null) {
+            when (val res = CalibrationStrokeValidator.validate(expectedKey, p.expectedDir, tx, ty, dx, dy)) {
+                is StrokeValidationResult.Invalid -> {
+                    promptErrorView.text = "⚠ ${res.message}"
+                    promptErrorView.visibility = View.VISIBLE
+                    capturePad.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    return
+                }
+                StrokeValidationResult.Valid -> {
+                    promptErrorView.visibility = View.GONE
+                }
+            }
+        }
         recordedStrokes.add(
             JSONObject().apply {
                 put("expected_key_id", p.expectedKeyId)

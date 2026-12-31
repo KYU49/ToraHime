@@ -1,6 +1,8 @@
 package icu.ejapon.torahime.settings
 
 import android.content.Context
+import icu.ejapon.torahime.clipboard.ClipboardLimitMode
+import icu.ejapon.torahime.clipboard.ClipboardPolicy
 import icu.ejapon.torahime.model.EngineMode
 
 class PrefsStore(private val context: Context) {
@@ -34,6 +36,32 @@ class PrefsStore(private val context: Context) {
         get() = prefs.getBoolean(KEY_INCOGNITO, false)
         set(value) = prefs.edit().putBoolean(KEY_INCOGNITO, value).apply()
 
+    var clipboardEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CLIP_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_CLIP_ENABLED, value).apply()
+
+    var clipboardLimitMode: ClipboardLimitMode
+        get() = ClipboardLimitMode.fromWire(prefs.getString(KEY_CLIP_MODE, ClipboardLimitMode.DURATION.wireName))
+        set(value) = prefs.edit().putString(KEY_CLIP_MODE, value.wireName).apply()
+
+    var clipboardRetentionMinutes: Long
+        get() = prefs.getLong(KEY_CLIP_RETENTION_MIN, 1440L)
+        set(value) = prefs.edit().putLong(KEY_CLIP_RETENTION_MIN, value).apply()
+
+    var clipboardMaxCount: Int
+        get() = prefs.getInt(KEY_CLIP_MAX_COUNT, 20)
+        set(value) = prefs.edit().putInt(KEY_CLIP_MAX_COUNT, value).apply()
+
+    var clipboardEntriesJson: String?
+        get() = prefs.getString(KEY_CLIP_ENTRIES, null)
+        set(value) = prefs.edit().putString(KEY_CLIP_ENTRIES, value).apply()
+
+    fun clipboardPolicy(): ClipboardPolicy = ClipboardPolicy(
+        mode = clipboardLimitMode,
+        retentionMinutes = clipboardRetentionMinutes,
+        maxItems = clipboardMaxCount
+    )
+
     fun load12KeyLayoutJson(): String {
         custom12KeyLayoutJson?.let { return it }
         return context.assets.open("layouts/default_12key.json").bufferedReader().use { it.readText() }
@@ -61,5 +89,10 @@ class PrefsStore(private val context: Context) {
         private const val KEY_DISTORTION = "distortion_12key_json"
         private const val KEY_SHOW_WARPED = "show_warped_keycaps"
         private const val KEY_INCOGNITO = "incognito_mode"
+        private const val KEY_CLIP_ENABLED = "clip_enabled"
+        private const val KEY_CLIP_MODE = "clip_mode"
+        private const val KEY_CLIP_RETENTION_MIN = "clip_retention_min"
+        private const val KEY_CLIP_MAX_COUNT = "clip_max_count"
+        private const val KEY_CLIP_ENTRIES = "clip_entries_json"
     }
 }

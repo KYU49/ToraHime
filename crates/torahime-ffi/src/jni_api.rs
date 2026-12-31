@@ -124,6 +124,7 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getS
         serde_json::json!({
             "mode": eng.mode,
             "mitsume_loaded": eng.is_mitsume_loaded(),
+            "mitsume_dict_loaded": eng.is_mitsume_dict_loaded(),
             "nagamochi_loaded": eng.is_nagamochi_loaded(),
             "adaptive_12key": adaptive,
         })

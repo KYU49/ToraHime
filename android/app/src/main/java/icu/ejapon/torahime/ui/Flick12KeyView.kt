@@ -94,6 +94,9 @@ class Flick12KeyView(context: Context) : View(context) {
     var onLongPressAction: ((KeyAction) -> Unit)? = null
     var onDistortionUpdated: (() -> Unit)? = null
     var onRawStroke: ((keyId: String, tx: Float, ty: Float, dx: Float, dy: Float) -> Unit)? = null
+    var onDeleteSweepStart: ((DeleteSweepDirection) -> Unit)? = null
+    var onDeleteSweepMove: ((deltaPx: Float) -> Unit)? = null
+    var onDeleteSweepEnd: ((cancelled: Boolean) -> Unit)? = null
 
     var captureOnlyForCalibration: Boolean = false
     var isEnglishMode: Boolean = false
@@ -119,7 +122,12 @@ class Flick12KeyView(context: Context) : View(context) {
     private var activeDir: FlickDirection = FlickDirection.CENTER
     private var downNormX = 0f
     private var downNormY = 0f
+    private var downPxX = 0f
+    private var downPxY = 0f
+    private var lastTouchX = 0f
     private var longPressFired = false
+    private var deleteSweepDir: DeleteSweepDirection? = null
+    private var deleteSweepOriginX = 0f
     private var strokesSinceSave = 0
 
     private val handler = Handler(Looper.getMainLooper())
@@ -130,20 +138,19 @@ class Flick12KeyView(context: Context) : View(context) {
         if (activeDir == FlickDirection.CENTER) {
             longPressFired = true
             onLongPressAction?.invoke(lp)
-            if (lp.type == "backspace") {
-                handler.postDelayed(repeatBackspaceRunnable, 60L)
-            }
             invalidate()
         }
     }
-    private val repeatBackspaceRunnable = object : Runnable {
-        override fun run() {
-            if (captureOnlyForCalibration) return
-            val k = activeKey
-            if (k != null && k.tap.type == "backspace") {
-                onKeyAction?.invoke(KeyAction("backspace"))
-                handler.postDelayed(this, 60L)
-            }
+    private val deleteSweepRunnable = Runnable {
+        if (captureOnlyForCalibration) return@Runnable
+        val k = activeKey ?: return@Runnable
+        if (k.tap.type == "backspace" && deleteSweepDir == null) {
+            deleteSweepDir = DeleteSweepDirection.BACKWARD
+            longPressFired = true
+            deleteSweepOriginX = lastTouchX
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
+            invalidate()
         }
     }
 
@@ -413,8 +420,12 @@ class Flick12KeyView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 longPressFired = false
+                deleteSweepDir = null
                 downNormX = nx
                 downNormY = ny
+                downPxX = event.x
+                downPxY = event.y
+                lastTouchX = event.x
                 activeDir = FlickDirection.CENTER
 
                 val key = if (!isEnglishMode && !captureOnlyForCalibration && ToraHimeNative.ensureLoaded()) {
@@ -426,19 +437,40 @@ class Flick12KeyView(context: Context) : View(context) {
                 activeKey = key
 
                 handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(repeatBackspaceRunnable)
+                handler.removeCallbacks(deleteSweepRunnable)
                 if (!captureOnlyForCalibration) {
-                    if (key?.longPress != null) {
+                    if (key?.tap?.type == "backspace") {
+                        handler.postDelayed(deleteSweepRunnable, 320L)
+                    } else if (key?.longPress != null) {
                         handler.postDelayed(longPressRunnable, 380L)
-                    } else if (key?.tap?.type == "backspace") {
-                        handler.postDelayed(repeatBackspaceRunnable, 400L)
                     }
                 }
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                lastTouchX = event.x
                 val key = activeKey ?: return true
+                if (deleteSweepDir != null) {
+                    onDeleteSweepMove?.invoke(event.x - deleteSweepOriginX)
+                    return true
+                }
+                val dxPx = event.x - downPxX
+                val dyPx = event.y - downPxY
+                if (!captureOnlyForCalibration && key.tap.type == "backspace") {
+                    if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, 18f * density)) {
+                        handler.removeCallbacks(deleteSweepRunnable)
+                        deleteSweepDir = DeleteSweepDirection.FORWARD
+                        longPressFired = true
+                        deleteSweepOriginX = event.x
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        onDeleteSweepStart?.invoke(DeleteSweepDirection.FORWARD)
+                        invalidate()
+                        return true
+                    } else if (hypot(dxPx, dyPx) > 18f * density) {
+                        handler.removeCallbacks(deleteSweepRunnable)
+                    }
+                }
                 val dx = nx - downNormX
                 val dy = ny - downNormY
                 val nextDir = if (!isEnglishMode && !captureOnlyForCalibration && ToraHimeNative.ensureLoaded()) {
@@ -458,7 +490,16 @@ class Flick12KeyView(context: Context) : View(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(repeatBackspaceRunnable)
+                handler.removeCallbacks(deleteSweepRunnable)
+                if (deleteSweepDir != null) {
+                    deleteSweepDir = null
+                    activeKey = null
+                    activeDir = FlickDirection.CENTER
+                    longPressFired = false
+                    onDeleteSweepEnd?.invoke(event.actionMasked == MotionEvent.ACTION_CANCEL)
+                    invalidate()
+                    return true
+                }
                 val key = activeKey
                 val dx = nx - downNormX
                 val dy = ny - downNormY

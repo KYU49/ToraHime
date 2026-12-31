@@ -32,11 +32,19 @@ class QwertyGlideView(context: Context) : View(context) {
     var onKeyAction: ((KeyAction) -> Unit)? = null
     var onLongPressAction: ((KeyAction) -> Unit)? = null
     var onGlidePoints: ((String) -> Unit)? = null
+    var onDeleteSweepStart: ((DeleteSweepDirection) -> Unit)? = null
+    var onDeleteSweepMove: ((deltaPx: Float) -> Unit)? = null
+    var onDeleteSweepEnd: ((cancelled: Boolean) -> Unit)? = null
 
     private var layoutSpec: KeyboardLayoutSpec? = null
     private var shiftActive = false
     private var activeKey: KeySpec? = null
     private var longPressFired = false
+    private var deleteSweepDir: DeleteSweepDirection? = null
+    private var downPxX = 0f
+    private var downPxY = 0f
+    private var lastTouchX = 0f
+    private var deleteSweepOriginX = 0f
 
     private data class TrailPt(val x: Float, val y: Float, val tMs: Long)
     private val trail = ArrayList<TrailPt>(64)
@@ -50,6 +58,17 @@ class QwertyGlideView(context: Context) : View(context) {
         if (!isGliding) {
             longPressFired = true
             onLongPressAction?.invoke(lp)
+            invalidate()
+        }
+    }
+    private val deleteSweepRunnable = Runnable {
+        val k = activeKey ?: return@Runnable
+        if (k.tap.type == "backspace" && deleteSweepDir == null) {
+            deleteSweepDir = DeleteSweepDirection.BACKWARD
+            longPressFired = true
+            deleteSweepOriginX = lastTouchX
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
             invalidate()
         }
     }
@@ -172,21 +191,50 @@ class QwertyGlideView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
                 longPressFired = false
+                deleteSweepDir = null
                 isGliding = false
                 totalPathDist = 0f
+                downPxX = event.x
+                downPxY = event.y
+                lastTouchX = event.x
                 trail.clear()
                 trail.add(TrailPt(nx, ny, now))
 
                 activeKey = spec.keys.firstOrNull { it.rect.contains(nx, ny) }
                 handler.removeCallbacks(longPressRunnable)
-                if (activeKey?.longPress != null) {
+                handler.removeCallbacks(deleteSweepRunnable)
+                if (activeKey?.tap?.type == "backspace") {
+                    handler.postDelayed(deleteSweepRunnable, 320L)
+                } else if (activeKey?.longPress != null) {
                     handler.postDelayed(longPressRunnable, 380L)
                 }
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                lastTouchX = event.x
+                if (deleteSweepDir != null) {
+                    onDeleteSweepMove?.invoke(event.x - deleteSweepOriginX)
+                    return true
+                }
+                val dxPx = event.x - downPxX
+                val dyPx = event.y - downPxY
+                if (activeKey?.tap?.type == "backspace") {
+                    if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, 18f * density)) {
+                        handler.removeCallbacks(deleteSweepRunnable)
+                        deleteSweepDir = DeleteSweepDirection.FORWARD
+                        longPressFired = true
+                        deleteSweepOriginX = event.x
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        onDeleteSweepStart?.invoke(DeleteSweepDirection.FORWARD)
+                        invalidate()
+                        return true
+                    } else if (hypot(dxPx, dyPx) > 18f * density) {
+                        handler.removeCallbacks(deleteSweepRunnable)
+                    }
+                }
                 val last = trail.lastOrNull()
                 if (last != null) {
                     val d = hypot(nx - last.x, ny - last.y)
@@ -199,12 +247,26 @@ class QwertyGlideView(context: Context) : View(context) {
                 if (!isGliding && activeKey?.role == KeyRole.CHARACTER && totalPathDist > 0.06f) {
                     isGliding = true
                     handler.removeCallbacks(longPressRunnable)
+                    handler.removeCallbacks(deleteSweepRunnable)
                 }
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
+                handler.removeCallbacks(deleteSweepRunnable)
+                if (deleteSweepDir != null) {
+                    deleteSweepDir = null
+                    trail.clear()
+                    totalPathDist = 0f
+                    isGliding = false
+                    activeKey = null
+                    longPressFired = false
+                    onDeleteSweepEnd?.invoke(event.actionMasked == MotionEvent.ACTION_CANCEL)
+                    invalidate()
+                    return true
+                }
                 if (event.actionMasked == MotionEvent.ACTION_UP && !longPressFired) {
                     if (isGliding && trail.size >= 3) {
                         val arr = JSONArray()

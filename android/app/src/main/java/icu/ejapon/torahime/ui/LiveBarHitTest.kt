@@ -40,38 +40,29 @@ object LiveBarHitTest {
         segmentCols: List<SegmentColumnBounds>,
         existingDividerRadiusPx: Float,
         gapSnapRadiusPx: Float,
-        segmentTapPadPx: Float
+        segmentTapPadPx: Float,
+        existingDividerBonusPx: Float = 4f
     ): BarTapResult {
         if (tapY < splitY) {
             // TOP row: strictly reading boundary editing (never opens candidates).
+            // Unified closest-slot search with a mild bonus for existing dividers so compact gaps next to `|` stay accurate.
             if (readingSlots.isEmpty()) return BarTapResult.None
 
-            var bestDivDist = Float.MAX_VALUE
-            var bestDivPos = -1
+            var bestScore = Float.MAX_VALUE
+            var bestPos = -1
             for (slot in readingSlots) {
-                if (!slot.isExistingDivider) continue
                 val d = abs(tapX - slot.x)
-                if (d <= existingDividerRadiusPx && d < bestDivDist) {
-                    bestDivDist = d
-                    bestDivPos = slot.readingPos
+                val maxR = if (slot.isExistingDivider) existingDividerRadiusPx else gapSnapRadiusPx
+                if (d <= maxR) {
+                    val effective = if (slot.isExistingDivider) d - existingDividerBonusPx else d
+                    if (effective < bestScore) {
+                        bestScore = effective
+                        bestPos = slot.readingPos
+                    }
                 }
             }
-            if (bestDivPos >= 0) {
-                return BarTapResult.ToggleReadingBoundary(bestDivPos)
-            }
-
-            var bestGapDist = Float.MAX_VALUE
-            var bestGapPos = -1
-            for (slot in readingSlots) {
-                if (slot.isExistingDivider) continue
-                val d = abs(tapX - slot.x)
-                if (d <= gapSnapRadiusPx && d < bestGapDist) {
-                    bestGapDist = d
-                    bestGapPos = slot.readingPos
-                }
-            }
-            return if (bestGapPos >= 0) {
-                BarTapResult.ToggleReadingBoundary(bestGapPos)
+            return if (bestPos >= 0) {
+                BarTapResult.ToggleReadingBoundary(bestPos)
             } else {
                 BarTapResult.None
             }

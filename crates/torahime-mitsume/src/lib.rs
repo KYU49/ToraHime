@@ -89,9 +89,14 @@ impl MitsumeEngine {
     pub fn load_bundle(dir: &Path, n_threads: Option<usize>) -> Result<Self, MitsumeError> {
         let cfg = ModelConfig::load(&dir.join("config.json"))?;
         let vocab = Vocab::load(&dir.join("vocab.json"))?;
-        let dict_path = dir.join("lexicon.dict");
-        let dict = if dict_path.exists() {
-            Dictionary::open(&dict_path)?
+        let dict_candidates = [
+            Some(dir.join("lexicon.dict")),
+            dir.parent().map(|p| p.join("lexicon.dict")),
+            dir.parent().map(|p| p.join("mitsume-nano").join("lexicon.dict")),
+        ];
+        let dict_path = dict_candidates.into_iter().flatten().find(|p| p.exists());
+        let dict = if let Some(dp) = dict_path {
+            Dictionary::open(&dp)?
         } else {
             builtin_fallback_dict()
         };
@@ -140,6 +145,10 @@ impl MitsumeEngine {
 
     pub fn is_neural_loaded(&self) -> bool {
         self.pruner.is_some()
+    }
+
+    pub fn has_full_dict(&self) -> bool {
+        self.dict.reading_count > 1000
     }
 
     pub fn clear_cache(&mut self) {

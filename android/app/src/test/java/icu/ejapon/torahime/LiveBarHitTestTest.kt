@@ -106,4 +106,30 @@ class LiveBarHitTestTest {
             LiveBarHitTest.resolveTwoRowTap(92f, 40f, splitY, slots, cols, 18f, 22f, 6f)
         )
     }
+
+    @Test
+    fun twoRowCompactGapNearDividerStaysSelectable() {
+        // Internal gap at x=30, existing divider `|` at x=41 (only 11px apart in compact bar)
+        val slots = listOf(
+            ReadingBoundarySlot(readingPos = 2, x = 30f, isExistingDivider = false),
+            ReadingBoundarySlot(readingPos = 3, x = 41f, isExistingDivider = true)
+        )
+        val cols = listOf(
+            SegmentColumnBounds(0, leftX = 4f, rightX = 37.5f),
+            SegmentColumnBounds(1, leftX = 44.5f, rightX = 72f)
+        )
+        val splitY = 24f
+
+        // Tap 2px from internal gap (11px from divider) -> picks internal gap (readingPos=2), NOT divider!
+        assertEquals(
+            BarTapResult.ToggleReadingBoundary(2),
+            LiveBarHitTest.resolveTwoRowTap(28f, 10f, splitY, slots, cols, 14f, 16f, 3.5f)
+        )
+
+        // Tap 3px from divider (8px from internal gap) -> picks existing divider (readingPos=3)
+        assertEquals(
+            BarTapResult.ToggleReadingBoundary(3),
+            LiveBarHitTest.resolveTwoRowTap(38f, 10f, splitY, slots, cols, 14f, 16f, 3.5f)
+        )
+    }
 }
