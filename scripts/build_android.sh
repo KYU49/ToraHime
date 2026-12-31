@@ -55,7 +55,7 @@ cp "$SO_SRC" "$SO_DST_DIR/libtorahime_ffi.so"
 echo "==> Copied $SO_DST_DIR/libtorahime_ffi.so ($(du -h "$SO_DST_DIR/libtorahime_ffi.so" | cut -f1))"
 
 echo "==> Verifying JNI symbol exports..."
-"$NM" -D "$SO_DST_DIR/libtorahime_ffi.so" | grep "Java_jp_torahime_ime_nativebridge_ToraHimeNative_init"
+"$NM" -D "$SO_DST_DIR/libtorahime_ffi.so" | grep "Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_init"
 
 echo "==> Verifying 16KB ELF LOAD segment alignment..."
 "$READELF" -l "$SO_DST_DIR/libtorahime_ffi.so" | grep -A 1 "LOAD" | head -n 12

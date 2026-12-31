@@ -1,4 +1,4 @@
-package jp.torahime.ime.model
+package icu.ejapon.torahime.model
 
 import org.json.JSONArray
 import org.json.JSONObject

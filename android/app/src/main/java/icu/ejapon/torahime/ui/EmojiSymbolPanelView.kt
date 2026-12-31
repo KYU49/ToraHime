@@ -1,4 +1,4 @@
-package jp.torahime.ime.ui
+package icu.ejapon.torahime.ui
 
 import android.content.Context
 import android.graphics.Typeface
@@ -9,7 +9,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import jp.torahime.ime.R
+import icu.ejapon.torahime.R
 
 /**
  * Symbol & Emoji picker opened from the full 1-cell `☆123` key:

@@ -1,7 +1,7 @@
-package jp.torahime.ime
+package icu.ejapon.torahime
 
-import jp.torahime.ime.model.ConversionStateParser
-import jp.torahime.ime.model.FlickDirection
+import icu.ejapon.torahime.model.ConversionStateParser
+import icu.ejapon.torahime.model.FlickDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue

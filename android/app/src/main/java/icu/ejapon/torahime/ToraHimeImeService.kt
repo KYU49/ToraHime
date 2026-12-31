@@ -1,4 +1,4 @@
-package jp.torahime.ime
+package icu.ejapon.torahime
 
 import android.content.Context
 import android.content.Intent
@@ -13,18 +13,18 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import jp.torahime.ime.model.ConversionStateParser
-import jp.torahime.ime.model.KeyAction
-import jp.torahime.ime.model.LiveConversionState
-import jp.torahime.ime.nativebridge.ToraHimeNative
-import jp.torahime.ime.settings.ModelManager
-import jp.torahime.ime.settings.PrefsStore
-import jp.torahime.ime.settings.SettingsActivity
-import jp.torahime.ime.ui.CandidatePopupWindow
-import jp.torahime.ime.ui.EmojiSymbolPanelView
-import jp.torahime.ime.ui.Flick12KeyView
-import jp.torahime.ime.ui.LiveConversionBarView
-import jp.torahime.ime.ui.QwertyGlideView
+import icu.ejapon.torahime.model.ConversionStateParser
+import icu.ejapon.torahime.model.KeyAction
+import icu.ejapon.torahime.model.LiveConversionState
+import icu.ejapon.torahime.nativebridge.ToraHimeNative
+import icu.ejapon.torahime.settings.ModelManager
+import icu.ejapon.torahime.settings.PrefsStore
+import icu.ejapon.torahime.settings.SettingsActivity
+import icu.ejapon.torahime.ui.CandidatePopupWindow
+import icu.ejapon.torahime.ui.EmojiSymbolPanelView
+import icu.ejapon.torahime.ui.Flick12KeyView
+import icu.ejapon.torahime.ui.LiveConversionBarView
+import icu.ejapon.torahime.ui.QwertyGlideView
 import java.util.concurrent.Executors
 
 /**

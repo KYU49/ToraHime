@@ -1,8 +1,8 @@
-package jp.torahime.ime
+package icu.ejapon.torahime
 
-import jp.torahime.ime.model.LiveSegment
-import jp.torahime.ime.ui.BarTapResult
-import jp.torahime.ime.ui.LiveBarHitTest
+import icu.ejapon.torahime.model.LiveSegment
+import icu.ejapon.torahime.ui.BarTapResult
+import icu.ejapon.torahime.ui.LiveBarHitTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

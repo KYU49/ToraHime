@@ -38,7 +38,7 @@
 | `crates/torahime-layout` | 宣言的 JSON レイアウト、Power-Voronoi 12 キー歪みエンジン、日英シームレス QWERTY グライドデコーダー |
 | `crates/torahime-core` | 統合 IME エンジン（Hybrid / MitsumeOnly / NagamochiOnly / LexiconOnly）、CLI & ベンチマーク |
 | `crates/torahime-ffi` | C ABI (`torahime.h`) および Android JNI ブリッジ |
-| `android/` | Android IME アプリ（Kotlin、`jp.torahime.ime`） |
+| `android/` | Android IME アプリ（Kotlin、`icu.ejapon.torahime`） |
 | `windows/` | Windows TSF 実装用スカフォールド（Phase 2 予定） |
 | `scripts/` | モデル取得スクリプト・Android ビルドスクリプト |
 

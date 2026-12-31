@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "jp.torahime.ime"
+    namespace = "icu.ejapon.torahime"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "jp.torahime.ime"
+        applicationId = "icu.ejapon.torahime"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

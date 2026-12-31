@@ -3,7 +3,7 @@
 ## Phase 1 (Current)
 - Pure Rust SIMD engine (`torahime-tensor`, `torahime-mitsume`, `torahime-nagamochi`, `torahime-layout`, `torahime-core`, `torahime-ffi`)
 - Real `mitsume-v1-nano` (Safetensors) and `nagamochi-v1-stage2` (GGUF `Q5_K_M`) inference verified
-- Android IME (`jp.torahime.ime`, `arm64-v8a`, 16KB page aligned)
+- Android IME (`icu.ejapon.torahime`, `arm64-v8a`, 16KB page aligned)
   - 12-key Flick + customizable empty flick slots + Power-Voronoi/angle distortion calibrator & optional online EMA
   - Seamless Japanese/English QWERTY Glide input
   - Identical locked bottom-left `🌐` position & shape across both modes

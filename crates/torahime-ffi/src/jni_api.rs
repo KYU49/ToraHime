@@ -31,7 +31,7 @@ fn jstr_out(env: &mut JNIEnv, s: String) -> jstring {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_init(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_init(
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
@@ -40,7 +40,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_init(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setMode(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setMode(
     mut env: JNIEnv,
     _class: JClass,
     mode: JString,
@@ -57,7 +57,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setMode(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_loadMitsume(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_loadMitsume(
     mut env: JNIEnv,
     _class: JClass,
     dir: JString,
@@ -73,7 +73,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_loadMits
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_loadNagamochiGguf(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_loadNagamochiGguf(
     mut env: JNIEnv,
     _class: JClass,
     path: JString,
@@ -90,7 +90,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_loadNaga
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getStatusJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getStatusJson(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -107,7 +107,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getStatu
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_updateContext(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_updateContext(
     mut env: JNIEnv,
     _class: JClass,
     left: JString,
@@ -119,7 +119,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_updateCo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_appendKana(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendKana(
     mut env: JNIEnv,
     _class: JClass,
     text: JString,
@@ -133,7 +133,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_appendKa
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_appendRomaji(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendRomaji(
     mut env: JNIEnv,
     _class: JClass,
     ch: JString,
@@ -147,7 +147,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_appendRo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_backspace(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_backspace(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -159,7 +159,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_backspac
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_cycleModifier(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_cycleModifier(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -171,7 +171,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_cycleMod
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_toggleBoundary(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_toggleBoundary(
     mut env: JNIEnv,
     _class: JClass,
     display_idx: jint,
@@ -184,7 +184,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_toggleBo
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_segmentCandidates(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_segmentCandidates(
     mut env: JNIEnv,
     _class: JClass,
     seg_idx: jint,
@@ -197,7 +197,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_segmentC
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_selectCandidate(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_selectCandidate(
     mut env: JNIEnv,
     _class: JClass,
     seg_idx: jint,
@@ -212,7 +212,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_selectCa
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_commit(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_commit(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -221,7 +221,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_commit(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_clearComposing(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_clearComposing(
     _env: JNIEnv,
     _class: JClass,
 ) {
@@ -229,7 +229,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_clearCom
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_undoLastCommit(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_undoLastCommit(
     _env: JNIEnv,
     _class: JClass,
 ) -> jboolean {
@@ -237,7 +237,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_undoLast
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_clearHistory(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_clearHistory(
     _env: JNIEnv,
     _class: JClass,
 ) {
@@ -245,7 +245,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_clearHis
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setIncognito(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setIncognito(
     _env: JNIEnv,
     _class: JClass,
     incognito: jboolean,
@@ -254,7 +254,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setIncog
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getLayoutJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getLayoutJson(
     mut env: JNIEnv,
     _class: JClass,
     kind: JString,
@@ -272,7 +272,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getLayou
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setLayoutJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setLayoutJson(
     mut env: JNIEnv,
     _class: JClass,
     kind: JString,
@@ -294,7 +294,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setLayou
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_resolve12KeyTouch(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_resolve12KeyTouch(
     mut env: JNIEnv,
     _class: JClass,
     x: jfloat,
@@ -311,7 +311,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_resolve1
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_handle12KeyAction(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_handle12KeyAction(
     mut env: JNIEnv,
     _class: JClass,
     key_id: JString,
@@ -329,7 +329,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_handle12
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getDistortionJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getDistortionJson(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -340,7 +340,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getDisto
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setDistortionJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setDistortionJson(
     mut env: JNIEnv,
     _class: JClass,
     json: JString,
@@ -356,7 +356,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_setDisto
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getDistortionPolygonsJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getDistortionPolygonsJson(
     mut env: JNIEnv,
     _class: JClass,
     grid_w: jint,
@@ -374,7 +374,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_getDisto
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_decodeGlideJson(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_decodeGlideJson(
     mut env: JNIEnv,
     _class: JClass,
     points_json: JString,
@@ -396,7 +396,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_decodeGl
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_resolve12KeyFlickDir(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_resolve12KeyFlickDir(
     mut env: JNIEnv,
     _class: JClass,
     key_id: JString,
@@ -414,7 +414,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_resolve1
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_commitDirect(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_commitDirect(
     mut env: JNIEnv,
     _class: JClass,
     text: JString,
@@ -425,7 +425,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_commitDi
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_resetDistortion(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_resetDistortion(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
@@ -440,7 +440,7 @@ pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_resetDis
 }
 
 #[no_mangle]
-pub extern "system" fn Java_jp_torahime_ime_nativebridge_ToraHimeNative_loadNagamochiSafetensors(
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_loadNagamochiSafetensors(
     mut env: JNIEnv,
     _class: JClass,
     dir: JString,

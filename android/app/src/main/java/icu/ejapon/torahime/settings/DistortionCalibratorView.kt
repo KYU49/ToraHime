@@ -1,4 +1,4 @@
-package jp.torahime.ime.settings
+package icu.ejapon.torahime.settings
 
 import android.content.Context
 import android.graphics.Canvas
@@ -8,10 +8,10 @@ import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.content.ContextCompat
-import jp.torahime.ime.R
-import jp.torahime.ime.model.KeyPolygon
-import jp.torahime.ime.model.KeySpec
-import jp.torahime.ime.model.KeyboardLayoutSpec
+import icu.ejapon.torahime.R
+import icu.ejapon.torahime.model.KeyPolygon
+import icu.ejapon.torahime.model.KeySpec
+import icu.ejapon.torahime.model.KeyboardLayoutSpec
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI

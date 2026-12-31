@@ -1,7 +1,7 @@
-package jp.torahime.ime.settings
+package icu.ejapon.torahime.settings
 
 import android.content.Context
-import jp.torahime.ime.model.EngineMode
+import icu.ejapon.torahime.model.EngineMode
 
 class PrefsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("torahime_prefs", Context.MODE_PRIVATE)

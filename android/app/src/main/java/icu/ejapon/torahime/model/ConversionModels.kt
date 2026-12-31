@@ -1,4 +1,4 @@
-package jp.torahime.ime.model
+package icu.ejapon.torahime.model
 
 enum class EngineMode(val wireName: String, val displayLabel: String) {
     HYBRID("hybrid", "Hybrid（推奨：高速＋文脈・履歴）"),

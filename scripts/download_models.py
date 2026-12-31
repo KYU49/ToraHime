@@ -93,7 +93,7 @@ def main() -> int:
     if args.print_adb:
         print("\nOptional Android adb push (for offline sideloading):")
         if args.mitsume != "none":
-            print(f"  adb shell mkdir -p /data/data/jp.torahime.ime/files/models/mitsume-{args.mitsume}")
+            print(f"  adb shell mkdir -p /data/data/icu.ejapon.torahime/files/models/mitsume-{args.mitsume}")
             print(f"  adb push {base / f'mitsume-{args.mitsume}'}/. /sdcard/Download/torahime/mitsume-{args.mitsume}/")
         if args.nagamochi != "none":
             print(f"  adb push {base / 'nagamochi-gguf' / NAGAMOCHI_GGUF_FILE} /sdcard/Download/torahime/nagamochi-gguf/")

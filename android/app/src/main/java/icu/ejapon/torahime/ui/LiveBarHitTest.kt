@@ -1,6 +1,6 @@
-package jp.torahime.ime.ui
+package icu.ejapon.torahime.ui
 
-import jp.torahime.ime.model.LiveSegment
+import icu.ejapon.torahime.model.LiveSegment
 import kotlin.math.abs
 
 sealed class BarTapResult {

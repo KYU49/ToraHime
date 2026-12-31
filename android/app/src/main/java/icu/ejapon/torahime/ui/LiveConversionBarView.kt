@@ -1,4 +1,4 @@
-package jp.torahime.ime.ui
+package icu.ejapon.torahime.ui
 
 import android.content.Context
 import android.graphics.Canvas
@@ -14,9 +14,9 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import jp.torahime.ime.R
-import jp.torahime.ime.model.LiveConversionState
-import jp.torahime.ime.model.LiveSegment
+import icu.ejapon.torahime.R
+import icu.ejapon.torahime.model.LiveConversionState
+import icu.ejapon.torahime.model.LiveSegment
 import kotlin.math.abs
 
 /**

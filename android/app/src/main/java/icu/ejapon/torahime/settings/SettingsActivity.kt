@@ -1,4 +1,4 @@
-package jp.torahime.ime.settings
+package icu.ejapon.torahime.settings
 
 import android.app.AlertDialog
 import android.content.Context
@@ -24,11 +24,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import jp.torahime.ime.R
-import jp.torahime.ime.model.ConversionStateParser
-import jp.torahime.ime.model.EngineMode
-import jp.torahime.ime.model.FlickDirection
-import jp.torahime.ime.nativebridge.ToraHimeNative
+import icu.ejapon.torahime.R
+import icu.ejapon.torahime.model.ConversionStateParser
+import icu.ejapon.torahime.model.EngineMode
+import icu.ejapon.torahime.model.FlickDirection
+import icu.ejapon.torahime.nativebridge.ToraHimeNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -81,7 +81,10 @@ class SettingsActivity : AppCompatActivity() {
         addDistortionSection(root)
         addHistoryPrivacySection(root)
 
-        setContentView(ScrollView(this).apply { addView(root) })
+        setContentView(ScrollView(this).apply {
+            fitsSystemWindows = true
+            addView(root)
+        })
     }
 
     private fun addImeSetupSection(parent: LinearLayout) {

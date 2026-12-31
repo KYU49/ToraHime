@@ -1,4 +1,4 @@
-package jp.torahime.ime.ui
+package icu.ejapon.torahime.ui
 
 import android.content.Context
 import android.graphics.Canvas
@@ -11,14 +11,14 @@ import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import androidx.core.content.ContextCompat
-import jp.torahime.ime.R
-import jp.torahime.ime.model.FlickDirection
-import jp.torahime.ime.model.KeyAction
-import jp.torahime.ime.model.KeyPolygon
-import jp.torahime.ime.model.KeyRole
-import jp.torahime.ime.model.KeySpec
-import jp.torahime.ime.model.KeyboardLayoutSpec
-import jp.torahime.ime.nativebridge.ToraHimeNative
+import icu.ejapon.torahime.R
+import icu.ejapon.torahime.model.FlickDirection
+import icu.ejapon.torahime.model.KeyAction
+import icu.ejapon.torahime.model.KeyPolygon
+import icu.ejapon.torahime.model.KeyRole
+import icu.ejapon.torahime.model.KeySpec
+import icu.ejapon.torahime.model.KeyboardLayoutSpec
+import icu.ejapon.torahime.nativebridge.ToraHimeNative
 import kotlin.math.min
 
 /**
@@ -216,7 +216,7 @@ class Flick12KeyView(context: Context) : View(context) {
     private fun drawFlickPetalPopup(
         canvas: Canvas,
         k: KeySpec,
-        fm: jp.torahime.ime.model.FlickMap,
+        fm: icu.ejapon.torahime.model.FlickMap,
         w: Float,
         h: Float
     ) {
@@ -300,7 +300,7 @@ class Flick12KeyView(context: Context) : View(context) {
                 if (event.actionMasked == MotionEvent.ACTION_UP && key != null && !longPressFired) {
                     val act = if (ToraHimeNative.ensureLoaded()) {
                         val json = ToraHimeNative.handle12KeyAction(key.id, downNormX, downNormY, dx, dy)
-                        jp.torahime.ime.model.ConversionStateParser.parseKeyAction(json)
+                        icu.ejapon.torahime.model.ConversionStateParser.parseKeyAction(json)
                     } else {
                         key.flick?.get(activeDir) ?: key.tap
                     }

@@ -1,4 +1,4 @@
-package jp.torahime.ime.nativebridge
+package icu.ejapon.torahime.nativebridge
 
 /**
  * Direct JNI bridge to `libtorahime_ffi.so` (100% Pure Rust SIMD engine).

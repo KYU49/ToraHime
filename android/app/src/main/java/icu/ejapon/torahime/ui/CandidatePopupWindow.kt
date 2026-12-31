@@ -1,4 +1,4 @@
-package jp.torahime.ime.ui
+package icu.ejapon.torahime.ui
 
 import android.content.Context
 import android.graphics.Color
@@ -11,8 +11,8 @@ import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
-import jp.torahime.ime.R
-import jp.torahime.ime.model.CandidateItem
+import icu.ejapon.torahime.R
+import icu.ejapon.torahime.model.CandidateItem
 
 /**
  * Floating segment candidate picker displayed above `LiveConversionBarView`.

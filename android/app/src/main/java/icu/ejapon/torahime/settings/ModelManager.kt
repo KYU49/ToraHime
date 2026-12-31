@@ -1,4 +1,4 @@
-package jp.torahime.ime.settings
+package icu.ejapon.torahime.settings
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers

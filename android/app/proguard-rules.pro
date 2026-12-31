@@ -1,1 +1,1 @@
--keep class jp.torahime.ime.nativebridge.ToraHimeNative { *; }
+-keep class icu.ejapon.torahime.nativebridge.ToraHimeNative { *; }
