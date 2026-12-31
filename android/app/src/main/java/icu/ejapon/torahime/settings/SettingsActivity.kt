@@ -53,6 +53,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var bundleStatus: TextView
     private lateinit var bundleBar: ProgressBar
     private lateinit var advancedModelHost: LinearLayout
+    private lateinit var legacyDictCleanupBtn: Button
     private lateinit var warpedSwitch: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,6 +61,22 @@ class SettingsActivity : AppCompatActivity() {
         prefs = PrefsStore(this)
         modelManager = ModelManager(this)
         ToraHimeNative.ensureLoaded()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val lite = modelManager.ensureBundledLiteLexicon()
+            if (lite != null && ToraHimeNative.ensureLoaded()) {
+                val status = runCatching {
+                    org.json.JSONObject(ToraHimeNative.getStatusJson())
+                }.getOrNull()
+                if (status?.optBoolean("mitsume_dict_loaded", false) != true) {
+                    val mDir = modelManager.findBestMitsumeDir()
+                    if (mDir != null) {
+                        ToraHimeNative.loadMitsume(mDir.absolutePath)
+                    } else {
+                        ToraHimeNative.loadLexicon(lite.absolutePath)
+                    }
+                }
+            }
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -119,17 +136,11 @@ class SettingsActivity : AppCompatActivity() {
         val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.startsWith("$packageName/") == true
         val modelsReady = modelManager.isRecommendedReady()
-        val hasLexicon = modelManager.isLexiconDownloaded()
 
         val (msg, bg, fg) = when {
             !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
             !selected -> Triple("あと2ステップ：「キーボードを切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
-            !hasLexicon && modelManager.hasAnyMitsumeWeights() -> Triple(
-                "変換辞書(lexicon.dict)が未取得です！下のおすすめセットボタンから追加ダウンロードすると漢字変換と自動区切りが有効になります",
-                0xFFD3E3FD.toInt(),
-                0xFF0B57D0.toInt()
-            )
-            !modelsReady -> Triple("あと1ステップ：下のおすすめモデルセットをダウンロードするとAI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
+            !modelsReady -> Triple("軽量辞書は内蔵済みです！下のおすすめセット（約95 MB）を入れるとAIハイブリッド変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
             else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
         }
         statusBanner.text = msg
@@ -172,10 +183,10 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun addRecommendedModelsCard(parent: LinearLayout) {
         val card = makeCard("2. AI変換モデル（迷ったらおすすめセット）")
-        card.addView(caption("初回は「Mitsume v1 Nano（辞書 lexicon.dict 込み 約170 MB）+ Nagamochi v1 Q5_K_M（約76 MB）」の合計 約250 MB を入れれば、本格的な漢字変換・自動文節区切り・文脈学習がすべて使えます。重みと辞書はGit/APKに含めず端末内に直接保存されます。"))
+        card.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。追加で「Mitsume v1 Nano（約19 MB）+ Nagamochi v1 Q5_K_M（約76 MB）」の合計 約95 MB を入れれば、高速ハイブリッド変換・自動文節区切り・文脈学習がすべて使えます。"))
 
         bundleBtn = Button(this).apply {
-            text = "おすすめセットをまとめてダウンロード（辞書込み 約250 MB）"
+            text = "おすすめセットをまとめてダウンロード（約95 MB）"
             setOnClickListener { downloadRecommendedBundle() }
         }
         bundleStatus = TextView(this).apply {
@@ -187,12 +198,39 @@ class SettingsActivity : AppCompatActivity() {
             max = 100
             visibility = View.GONE
         }
+        legacyDictCleanupBtn = Button(this).apply {
+            text = "旧フル辞書(約151 MB)を削除して空き容量を確保"
+            visibility = View.GONE
+            setOnClickListener {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val freedBytes = modelManager.deleteLegacyFullLexicon()
+                    val lite = modelManager.ensureBundledLiteLexicon()
+                    if (ToraHimeNative.ensureLoaded()) {
+                        val mDir = modelManager.findBestMitsumeDir()
+                        if (mDir != null) {
+                            ToraHimeNative.loadMitsume(mDir.absolutePath)
+                        } else if (lite != null) {
+                            ToraHimeNative.loadLexicon(lite.absolutePath)
+                        }
+                    }
+                    val freedMb = freedBytes / (1024L * 1024L)
+                    withContext(Dispatchers.Main) {
+                        toast("旧フル辞書を削除しました（約${freedMb} MB解放）")
+                        refreshModelUi()
+                    }
+                }
+            }
+        }
         card.addView(bundleBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
         card.addView(bundleStatus)
         card.addView(bundleBar)
+        card.addView(legacyDictCleanupBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
 
         modelCardsHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -229,22 +267,20 @@ class SettingsActivity : AppCompatActivity() {
     private fun refreshModelUi() {
         if (!::modelCardsHost.isInitialized) return
         val ready = modelManager.isRecommendedReady()
-        val nagamochi = modelManager.recommendedModels().firstOrNull { it.isNagamochiGguf }
-        val onlyMissingLexicon = !ready &&
-            nagamochi != null &&
-            modelManager.isDownloaded(nagamochi) &&
-            modelManager.hasAnyMitsumeWeights() &&
-            !modelManager.isLexiconDownloaded()
 
-        bundleBtn.text = when {
-            ready -> "おすすめセットを再読み込み"
-            onlyMissingLexicon -> "不足している変換辞書(約151 MB)をダウンロード"
-            else -> "おすすめセットをまとめてダウンロード（辞書込み 約250 MB）"
+        bundleBtn.text = if (ready) {
+            "おすすめセットを再読み込み"
+        } else {
+            "おすすめセットをまとめてダウンロード（約95 MB）"
         }
-        bundleStatus.text = when {
-            ready -> "おすすめセット：準備完了（Nano + 統合辞書 + Nagamochi）"
-            onlyMissingLexicon -> "おすすめセット：変換辞書(lexicon.dict)のみ未取得"
-            else -> "おすすめセット：未完了"
+        bundleStatus.text = if (ready) {
+            "おすすめセット：準備完了（Nano + 内蔵軽量辞書 + Nagamochi）"
+        } else {
+            "おすすめセット：未完了（軽量辞書はアプリ内蔵済み）"
+        }
+        if (::legacyDictCleanupBtn.isInitialized) {
+            legacyDictCleanupBtn.visibility =
+                if (modelManager.hasLegacyFullLexicon()) View.VISIBLE else View.GONE
         }
 
         modelCardsHost.removeAllViews()

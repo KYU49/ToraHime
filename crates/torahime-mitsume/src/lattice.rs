@@ -73,9 +73,13 @@ pub fn build_lattice(
             span_buf.push(chars[end - 1]);
             by_surf.clear();
 
-            if let Some(ri) = dict.lookup(&span_buf) {
-                for (rank, (surf, cost)) in dict.mozc_entries(ri).enumerate() {
-                    let rank_u = rank.min(NO_RANK as usize - 1) as u16;
+            let mut mozc_rank = 0usize;
+            let mut sud_tmp: Vec<(String, i32)> = Vec::new();
+            dict.visit_entries(
+                &span_buf,
+                |surf, cost| {
+                    let rank_u = mozc_rank.min(NO_RANK as usize - 1) as u16;
+                    mozc_rank += 1;
                     let idx = edges.len();
                     edges.push(Edge {
                         start: start as u16,
@@ -89,31 +93,34 @@ pub fn build_lattice(
                         is_user: false,
                     });
                     by_surf.insert(surf.to_string(), idx);
-                }
-                for (rank, (surf, cost)) in dict.sudachi_entries(ri).enumerate() {
-                    let rank_u = rank.min(NO_RANK as usize - 1) as u16;
-                    if let Some(&existing) = by_surf.get(surf) {
-                        let e = &mut edges[existing];
-                        e.kinds |= KIND_SUDACHI;
-                        if rank_u < e.sudachi_rank {
-                            e.sudachi_rank = rank_u;
-                            e.sudachi_cost = cost;
-                        }
-                    } else {
-                        let idx = edges.len();
-                        edges.push(Edge {
-                            start: start as u16,
-                            end: end as u16,
-                            surface: surf.to_string(),
-                            kinds: KIND_SUDACHI,
-                            mozc_rank: NO_RANK,
-                            mozc_cost: -1,
-                            sudachi_rank: rank_u,
-                            sudachi_cost: cost,
-                            is_user: false,
-                        });
-                        by_surf.insert(surf.to_string(), idx);
+                },
+                |surf, cost| {
+                    sud_tmp.push((surf.to_string(), cost));
+                },
+            );
+            for (rank, (surf, cost)) in sud_tmp.into_iter().enumerate() {
+                let rank_u = rank.min(NO_RANK as usize - 1) as u16;
+                if let Some(&existing) = by_surf.get(&surf) {
+                    let e = &mut edges[existing];
+                    e.kinds |= KIND_SUDACHI;
+                    if rank_u < e.sudachi_rank {
+                        e.sudachi_rank = rank_u;
+                        e.sudachi_cost = cost;
                     }
+                } else {
+                    let idx = edges.len();
+                    edges.push(Edge {
+                        start: start as u16,
+                        end: end as u16,
+                        surface: surf.clone(),
+                        kinds: KIND_SUDACHI,
+                        mozc_rank: NO_RANK,
+                        mozc_cost: -1,
+                        sudachi_rank: rank_u,
+                        sudachi_cost: cost,
+                        is_user: false,
+                    });
+                    by_surf.insert(surf, idx);
                 }
             }
 

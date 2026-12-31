@@ -2,6 +2,7 @@ pub mod charlm;
 pub mod config;
 pub mod crf;
 pub mod dict;
+pub mod inflate;
 pub mod lattice;
 pub mod pruner;
 
@@ -93,6 +94,8 @@ impl MitsumeEngine {
             Some(dir.join("lexicon.dict")),
             dir.parent().map(|p| p.join("lexicon.dict")),
             dir.parent().map(|p| p.join("mitsume-nano").join("lexicon.dict")),
+            Some(dir.join("lexicon_lite.dict")),
+            dir.parent().map(|p| p.join("lexicon_lite.dict")),
         ];
         let dict_path = dict_candidates.into_iter().flatten().find(|p| p.exists());
         let dict = if let Some(dp) = dict_path {
@@ -141,6 +144,12 @@ impl MitsumeEngine {
             arena: ScratchArena::with_capacity_bytes(2 * 1024 * 1024),
             pool,
         })
+    }
+
+    /// Replaces the active dictionary directly (e.g., bundled `lexicon_lite.dict` before AI weights are downloaded).
+    pub fn load_lexicon_file(&mut self, path: &Path) -> Result<(), MitsumeError> {
+        self.dict = Dictionary::open(path)?;
+        Ok(())
     }
 
     pub fn is_neural_loaded(&self) -> bool {

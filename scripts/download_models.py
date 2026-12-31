@@ -67,6 +67,11 @@ def main() -> int:
         default="q5_k_m",
         help="Nagamochi GGUF variant (default: q5_k_m)",
     )
+    parser.add_argument(
+        "--full-lexicon",
+        action="store_true",
+        help="Also download optional 151 MB full lexicon.dict (not needed when using bundled lexicon_lite.dict)",
+    )
     parser.add_argument("--print-adb", action="store_true", help="Print adb push commands for Android")
     args = parser.parse_args()
 
@@ -80,7 +85,10 @@ def main() -> int:
     if args.mitsume != "none":
         repo = MITSUME_REPOS[args.mitsume]
         mdir = base / f"mitsume-{args.mitsume}"
-        for fname in MITSUME_FILES:
+        files = list(MITSUME_FILES)
+        if args.full_lexicon:
+            files.append("lexicon.dict")
+        for fname in files:
             url = f"https://huggingface.co/{repo}/resolve/main/{fname}"
             download_file(url, mdir / fname)
 

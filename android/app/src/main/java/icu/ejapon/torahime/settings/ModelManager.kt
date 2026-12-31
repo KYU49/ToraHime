@@ -23,23 +23,26 @@ data class ModelSpec(
 )
 
 /**
- * Downloads Mitsume (including the shared 151 MB Mozc+Sudachi `lexicon.dict`) and Nagamochi weights
- * directly into app-private storage (`filesDir/models/`) so no model binaries ever enter git or the APK.
+ * Downloads Mitsume and Nagamochi weights directly into app-private storage (`filesDir/models/`)
+ * so no model weights ever enter git or the APK.
+ * The compact block-deflated dictionary (`lexicon_lite.dict`, ~6.7 MB) is bundled inside the APK
+ * assets and extracted once on startup so users never have to download the 151 MB `lexicon.dict`.
  */
-class ModelManager(context: Context) {
+class ModelManager(private val context: Context) {
     val modelsRoot: File = File(context.filesDir, "models").apply { mkdirs() }
     val sharedLexiconFile: File = File(modelsRoot, LEXICON_FILE)
+    val liteLexiconFile: File = File(modelsRoot, LITE_LEXICON_FILE)
 
     val availableModels: List<ModelSpec> = listOf(
         ModelSpec(
             id = "mitsume-nano",
             title = "Mitsume v1 Nano",
             roleBadge = "おすすめ・高速変換",
-            description = "軽量・超高速のかな漢字変換モデル＋Mozc/Sudachi統合辞書(lexicon.dict)。漢字変換と自動文節区切りに必須です。",
-            sizeHint = "約170 MB（辞書込み）",
+            description = "軽量・超高速のかな漢字変換モデル。アプリ内蔵の軽量辞書（約6.7 MB）と組み合わせて、自動文節区切り・漢字変換を高速に行います。",
+            sizeHint = "約19 MB（軽量辞書はアプリ内蔵）",
             licenseNote = "Apache-2.0 (sizumita/mitsume-v1-nano)",
             repo = "sizumita/mitsume-v1-nano",
-            files = listOf("config.json", "vocab.json", LEXICON_FILE, "model.safetensors"),
+            files = listOf("config.json", "vocab.json", "model.safetensors"),
             recommended = true
         ),
         ModelSpec(
@@ -59,10 +62,10 @@ class ModelManager(context: Context) {
             title = "Mitsume v1 XSmall",
             roleBadge = "上級者向け・Nanoの代替",
             description = "Nanoの代わりに使う大きめの高速変換モデル。メモリ・処理負荷が増えるため、まずNanoで試して精度不足を感じる場合のみ追加してください。",
-            sizeHint = "約200 MB（辞書はNanoと共有）",
+            sizeHint = "約50 MB（軽量辞書はアプリ内蔵）",
             licenseNote = "Apache-2.0 (sizumita/mitsume-v1-xsmall)",
             repo = "sizumita/mitsume-v1-xsmall",
-            files = listOf("config.json", "vocab.json", LEXICON_FILE, "model.safetensors"),
+            files = listOf("config.json", "vocab.json", "model.safetensors"),
             advanced = true
         )
     )
@@ -71,15 +74,69 @@ class ModelManager(context: Context) {
 
     fun advancedModels(): List<ModelSpec> = availableModels.filter { it.advanced }
 
-    fun isLexiconDownloaded(): Boolean {
-        if (sharedLexiconFile.exists() && sharedLexiconFile.length() > MIN_LEXICON_BYTES) {
+    /**
+     * Extracts the bundled `lexicon_lite.dict` (~6.7 MB) from APK assets into `filesDir/models/`
+     * atomically if missing or if the asset size changed (e.g., after an app update).
+     */
+    fun ensureBundledLiteLexicon(): File? {
+        return runCatching {
+            val expectedLen = runCatching {
+                context.assets.openFd(LITE_LEXICON_FILE).use { it.length }
+            }.getOrDefault(-1L)
+
+            if (liteLexiconFile.exists() && liteLexiconFile.length() > MIN_LITE_BYTES) {
+                if (expectedLen < 0L || liteLexiconFile.length() == expectedLen) {
+                    return liteLexiconFile
+                }
+            }
+            val tmp = File(modelsRoot, "$LITE_LEXICON_FILE.tmp")
+            context.assets.open(LITE_LEXICON_FILE).use { input ->
+                FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            if (!tmp.renameTo(liteLexiconFile)) {
+                tmp.copyTo(liteLexiconFile, overwrite = true)
+                tmp.delete()
+            }
+            if (liteLexiconFile.exists() && liteLexiconFile.length() > MIN_LITE_BYTES) liteLexiconFile else null
+        }.getOrNull()
+    }
+
+    fun hasLegacyFullLexicon(): Boolean {
+        if (sharedLexiconFile.exists() && sharedLexiconFile.length() > MIN_LEGACY_BYTES) {
             return true
         }
         return availableModels.any { spec ->
             !spec.isNagamochiGguf &&
-                File(modelDir(spec), LEXICON_FILE).let { it.exists() && it.length() > MIN_LEXICON_BYTES }
+                File(modelDir(spec), LEXICON_FILE).let { it.exists() && it.length() > MIN_LEGACY_BYTES }
         }
     }
+
+    fun deleteLegacyFullLexicon(): Long {
+        var freed = 0L
+        if (sharedLexiconFile.exists()) {
+            val sz = sharedLexiconFile.length()
+            if (sharedLexiconFile.delete()) freed += sz
+        }
+        for (spec in availableModels) {
+            if (spec.isNagamochiGguf) continue
+            val f = File(modelDir(spec), LEXICON_FILE)
+            if (f.exists()) {
+                val sz = f.length()
+                if (f.delete()) freed += sz
+            }
+        }
+        return freed
+    }
+
+    fun isLexiconDownloaded(): Boolean =
+        (liteLexiconFile.exists() && liteLexiconFile.length() > MIN_LITE_BYTES) || hasLegacyFullLexicon()
 
     fun hasAnyMitsumeWeights(): Boolean = availableModels.any { spec ->
         !spec.isNagamochiGguf &&
@@ -93,12 +150,7 @@ class ModelManager(context: Context) {
     fun isDownloaded(spec: ModelSpec): Boolean {
         val d = modelDir(spec)
         return spec.files.all { fname ->
-            if (fname == LEXICON_FILE) {
-                isLexiconDownloaded() ||
-                    File(d, fname).let { f -> f.exists() && f.length() > MIN_LEXICON_BYTES }
-            } else {
-                File(d, fname).let { f -> f.exists() && f.length() > 1024 }
-            }
+            File(d, fname).let { f -> f.exists() && f.length() > 1024 }
         }
     }
 
@@ -106,17 +158,6 @@ class ModelManager(context: Context) {
         for (id in listOf("mitsume-xsmall", "mitsume-nano")) {
             val spec = availableModels.firstOrNull { it.id == id } ?: continue
             if (isDownloaded(spec)) return modelDir(spec)
-        }
-        // Fallback so existing installs without lexicon.dict can still load neural weights until refreshed.
-        for (id in listOf("mitsume-xsmall", "mitsume-nano")) {
-            val spec = availableModels.firstOrNull { it.id == id } ?: continue
-            val d = modelDir(spec)
-            if (File(d, "model.safetensors").let { it.exists() && it.length() > 1024 } &&
-                File(d, "config.json").exists() &&
-                File(d, "vocab.json").exists()
-            ) {
-                return d
-            }
         }
         return null
     }
@@ -133,18 +174,12 @@ class ModelManager(context: Context) {
         runCatching {
             val dir = modelDir(spec).apply { mkdirs() }
             for (fname in spec.files) {
-                val isSharedLexicon = fname == LEXICON_FILE
-                val target = if (isSharedLexicon) sharedLexiconFile else File(dir, fname)
-                val alreadyOk = if (isSharedLexicon) {
-                    isLexiconDownloaded()
-                } else {
-                    target.exists() && target.length() > 1024
-                }
-                if (alreadyOk) {
+                val target = File(dir, fname)
+                if (target.exists() && target.length() > 1024) {
                     onProgress(fname, 100)
                     continue
                 }
-                val tmp = File(target.parentFile ?: dir, "$fname.tmp")
+                val tmp = File(dir, "$fname.tmp")
                 val url = URL("https://huggingface.co/${spec.repo}/resolve/main/$fname")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
@@ -193,20 +228,12 @@ class ModelManager(context: Context) {
         }
     }
 
-    fun delete(spec: ModelSpec): Boolean {
-        val ok = modelDir(spec).deleteRecursively()
-        val anyMitsumeLeft = availableModels.any { s ->
-            !s.isNagamochiGguf && s.id != spec.id &&
-                File(modelDir(s), "model.safetensors").exists()
-        }
-        if (!spec.isNagamochiGguf && !anyMitsumeLeft && sharedLexiconFile.exists()) {
-            sharedLexiconFile.delete()
-        }
-        return ok
-    }
+    fun delete(spec: ModelSpec): Boolean = modelDir(spec).deleteRecursively()
 
     companion object {
         const val LEXICON_FILE = "lexicon.dict"
-        private const val MIN_LEXICON_BYTES = 1_000_000L
+        const val LITE_LEXICON_FILE = "lexicon_lite.dict"
+        private const val MIN_LITE_BYTES = 100_000L
+        private const val MIN_LEGACY_BYTES = 1_000_000L
     }
 }

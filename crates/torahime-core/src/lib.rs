@@ -171,6 +171,11 @@ impl ToraHimeEngine {
         Ok(())
     }
 
+    pub fn load_lexicon_file(&mut self, path: &Path) -> Result<(), CoreError> {
+        self.mitsume.load_lexicon_file(path)?;
+        Ok(())
+    }
+
     pub fn load_nagamochi_gguf(
         &mut self,
         path: &Path,

@@ -28,6 +28,7 @@ object ToraHimeNative {
     external fun init(): Boolean
     external fun setMode(mode: String): Boolean
     external fun loadMitsume(dir: String): Boolean
+    external fun loadLexicon(path: String): Boolean
     external fun loadNagamochiGguf(path: String, repackQ8: Boolean): Boolean
     external fun loadNagamochiSafetensors(dir: String): Boolean
     external fun getStatusJson(): String

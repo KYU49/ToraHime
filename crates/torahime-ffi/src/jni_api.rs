@@ -98,6 +98,22 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_load
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_loadLexicon(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    let p = jstr_in(&mut env, &path);
+    with_engine(JNI_FALSE, |eng| {
+        if eng.load_lexicon_file(Path::new(&p)).is_ok() {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_loadNagamochiGguf(
     mut env: JNIEnv,
     _class: JClass,
@@ -125,6 +141,7 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getS
             "mode": eng.mode,
             "mitsume_loaded": eng.is_mitsume_loaded(),
             "mitsume_dict_loaded": eng.is_mitsume_dict_loaded(),
+            "mitsume_dict_readings": eng.mitsume.dict.reading_count,
             "nagamochi_loaded": eng.is_nagamochi_loaded(),
             "adaptive_12key": adaptive,
         })

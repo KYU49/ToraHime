@@ -1,14 +1,17 @@
 use std::fs::File;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Mutex;
 
 use memmap2::Mmap;
 use rustc_hash::FxHashMap;
 
+use crate::inflate::inflate_raw;
 use crate::MitsumeError;
 
 const MAGIC: &[u8; 8] = b"MTSMDICT";
 const HEADER_LEN: usize = 64;
+const BLOCK_CACHE_CAP: usize = 64;
 
 enum DictBytes {
     Mapped(Mmap),
@@ -25,13 +28,7 @@ impl std::ops::Deref for DictBytes {
     }
 }
 
-/// Zero-copy mmap reader for Mitsume's `MTSMDICT` (`lexicon.dict`) binary dictionary.
-pub struct Dictionary {
-    bytes: DictBytes,
-    pub reading_count: usize,
-    pub entry_count: usize,
-    pub surface_count: usize,
-    pub max_span: usize,
+struct FlatLayout {
     reading_offsets: usize,
     entry_starts: usize,
     sudachi_starts: usize,
@@ -39,6 +36,87 @@ pub struct Dictionary {
     surface_offsets: usize,
     readings_blob: Range<usize>,
     surfaces_blob: Range<usize>,
+}
+
+struct DecodedBlock {
+    readings: Vec<String>,
+    entries: Vec<(String, i32)>,
+    /// `(mozc_start, sudachi_start, end)` indices into `entries`.
+    spans: Vec<(u32, u32, u32)>,
+}
+
+struct BlockCache {
+    tick: u64,
+    slots: Vec<(usize, u64, DecodedBlock)>,
+}
+
+impl BlockCache {
+    fn new() -> Self {
+        Self {
+            tick: 0,
+            slots: Vec::with_capacity(BLOCK_CACHE_CAP),
+        }
+    }
+
+    fn get_mut(&mut self, block_idx: usize) -> Option<&mut DecodedBlock> {
+        self.tick = self.tick.wrapping_add(1);
+        let t = self.tick;
+        for (bi, stamp, block) in &mut self.slots {
+            if *bi == block_idx {
+                *stamp = t;
+                return Some(block);
+            }
+        }
+        None
+    }
+
+    fn insert_and_get(&mut self, block_idx: usize, block: DecodedBlock) -> &DecodedBlock {
+        self.tick = self.tick.wrapping_add(1);
+        let t = self.tick;
+        if self.slots.len() < BLOCK_CACHE_CAP {
+            self.slots.push((block_idx, t, block));
+            return &self.slots.last().unwrap().2;
+        }
+        let mut victim = 0usize;
+        let mut oldest = u64::MAX;
+        for (i, (_, stamp, _)) in self.slots.iter().enumerate() {
+            if *stamp < oldest {
+                oldest = *stamp;
+                victim = i;
+            }
+        }
+        self.slots[victim] = (block_idx, t, block);
+        &self.slots[victim].2
+    }
+}
+
+struct BlockedV3Layout {
+    block_count: usize,
+    #[allow(dead_code)]
+    block_size: usize,
+    key_offsets_at: usize,
+    data_offsets_at: usize,
+    keys_blob: Range<usize>,
+    blocks_offset: usize,
+    blocks_len: usize,
+    cache: Mutex<BlockCache>,
+}
+
+enum DictInner {
+    Flat(FlatLayout),
+    Blocked(BlockedV3Layout),
+}
+
+/// Zero-copy mmap reader for Mitsume's `MTSMDICT` dictionary:
+/// - v1/v2: flat uncompressed tables (`lexicon.dict`)
+/// - v3: front-coded, block-deflated random-access tables (`lexicon_lite.dict`, ~6.6 MiB)
+pub struct Dictionary {
+    bytes: DictBytes,
+    pub reading_count: usize,
+    pub entry_count: usize,
+    pub surface_count: usize,
+    pub max_span: usize,
+    inner: DictInner,
 }
 
 impl Dictionary {
@@ -70,48 +148,96 @@ impl Dictionary {
             u32::from_le_bytes(bytes[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize
         };
         let version = field(0);
-        if version != 1 && version != 2 {
-            return Err(MitsumeError::Format(format!(
+        match version {
+            1 | 2 => {
+                let (_top_n, max_span, readings, surfaces, entries) =
+                    (field(1), field(2), field(3), field(4), field(5));
+                let (readings_len, surfaces_len) = (field(6), field(7));
+                let mut at = HEADER_LEN;
+                let mut sec = |len: usize| {
+                    let s = at;
+                    at += len;
+                    s
+                };
+                let reading_offsets = sec(4 * (readings + 1));
+                let entry_starts = sec(4 * (readings + 1));
+                let sudachi_starts = sec(4 * readings);
+                let entries_at = sec(8 * entries);
+                let surface_offsets = sec(4 * (surfaces + 1));
+                let readings_blob_start = sec(readings_len.next_multiple_of(4));
+                let surfaces_blob_start = sec(surfaces_len);
+                if at > bytes.len() {
+                    return Err(MitsumeError::Format(format!(
+                        "{}: truncated MTSMDICT v{version}",
+                        path.display()
+                    )));
+                }
+                Ok(Self {
+                    bytes,
+                    reading_count: readings,
+                    entry_count: entries,
+                    surface_count: surfaces,
+                    max_span,
+                    inner: DictInner::Flat(FlatLayout {
+                        reading_offsets,
+                        entry_starts,
+                        sudachi_starts,
+                        entries_at,
+                        surface_offsets,
+                        readings_blob: readings_blob_start..readings_blob_start + readings_len,
+                        surfaces_blob: surfaces_blob_start..surfaces_blob_start + surfaces_len,
+                    }),
+                })
+            }
+            3 => {
+                let (_top_n, max_span, readings, entries) =
+                    (field(1), field(2), field(3), field(4));
+                let (block_count, block_size) = (field(5), field(6));
+                let (index_offset, index_len) = (field(7), field(8));
+                let (blocks_offset, blocks_len) = (field(9), field(10));
+                let min_index_hdr = 8usize
+                    .checked_mul(block_count.saturating_add(1))
+                    .ok_or_else(|| MitsumeError::Format(format!("{}: index overflow", path.display())))?;
+                if index_offset
+                    .checked_add(index_len)
+                    .map_or(true, |end| end > bytes.len())
+                    || min_index_hdr > index_len
+                    || blocks_offset
+                        .checked_add(blocks_len)
+                        .map_or(true, |end| end > bytes.len())
+                {
+                    return Err(MitsumeError::Format(format!(
+                        "{}: truncated MTSMDICT v3",
+                        path.display()
+                    )));
+                }
+                let key_offsets_at = index_offset;
+                let data_offsets_at = index_offset + 4 * (block_count + 1);
+                let keys_blob_start = data_offsets_at + 4 * (block_count + 1);
+                let keys_blob_end = index_offset + index_len;
+                Ok(Self {
+                    bytes,
+                    reading_count: readings,
+                    entry_count: entries,
+                    surface_count: 0,
+                    max_span,
+                    inner: DictInner::Blocked(BlockedV3Layout {
+                        block_count,
+                        block_size,
+                        key_offsets_at,
+                        data_offsets_at,
+                        keys_blob: keys_blob_start..keys_blob_end,
+                        blocks_offset,
+                        blocks_len,
+                        cache: Mutex::new(BlockCache::new()),
+                    }),
+                })
+            }
+            _ => Err(MitsumeError::Format(format!(
                 "{}: unsupported MTSMDICT version {version}",
                 path.display()
-            )));
+            ))),
         }
-        let (_top_n, max_span, readings, surfaces, entries) =
-            (field(1), field(2), field(3), field(4), field(5));
-        let (readings_len, surfaces_len) = (field(6), field(7));
-        let mut at = HEADER_LEN;
-        let mut sec = |len: usize| {
-            let s = at;
-            at += len;
-            s
-        };
-        let reading_offsets = sec(4 * (readings + 1));
-        let entry_starts = sec(4 * (readings + 1));
-        let sudachi_starts = sec(4 * readings);
-        let entries_at = sec(8 * entries);
-        let surface_offsets = sec(4 * (surfaces + 1));
-        let readings_blob_start = sec(readings_len.next_multiple_of(4));
-        let surfaces_blob_start = sec(surfaces_len);
-        if at > bytes.len() {
-            return Err(MitsumeError::Format(format!(
-                "{}: truncated MTSMDICT",
-                path.display()
-            )));
-        }
-        Ok(Self {
-            bytes,
-            reading_count: readings,
-            entry_count: entries,
-            surface_count: surfaces,
-            max_span,
-            reading_offsets,
-            entry_starts,
-            sudachi_starts,
-            entries_at,
-            surface_offsets,
-            readings_blob: readings_blob_start..readings_blob_start + readings_len,
-            surfaces_blob: surfaces_blob_start..surfaces_blob_start + surfaces_len,
-        })
     }
 
     #[inline]
@@ -124,36 +250,191 @@ impl Dictionary {
     }
 
     #[inline]
-    fn reading_bytes(&self, i: usize) -> &[u8] {
-        let s = self.u32_at(self.reading_offsets, i);
-        let e = self.u32_at(self.reading_offsets, i + 1);
-        if s <= e && e <= self.readings_blob.len() {
-            &self.bytes[self.readings_blob.start + s..self.readings_blob.start + e]
+    fn reading_bytes_flat(&self, flat: &FlatLayout, i: usize) -> &[u8] {
+        let s = self.u32_at(flat.reading_offsets, i);
+        let e = self.u32_at(flat.reading_offsets, i + 1);
+        if s <= e && e <= flat.readings_blob.len() {
+            &self.bytes[flat.readings_blob.start + s..flat.readings_blob.start + e]
         } else {
             &[]
         }
     }
 
     #[inline]
-    fn surface_str(&self, id: usize) -> Option<&str> {
+    fn surface_str_flat(&self, flat: &FlatLayout, id: usize) -> Option<&str> {
         if id >= self.surface_count {
             return None;
         }
-        let s = self.u32_at(self.surface_offsets, id);
-        let e = self.u32_at(self.surface_offsets, id + 1);
-        if s <= e && e <= self.surfaces_blob.len() {
-            std::str::from_utf8(&self.bytes[self.surfaces_blob.start + s..self.surfaces_blob.start + e]).ok()
+        let s = self.u32_at(flat.surface_offsets, id);
+        let e = self.u32_at(flat.surface_offsets, id + 1);
+        if s <= e && e <= flat.surfaces_blob.len() {
+            std::str::from_utf8(&self.bytes[flat.surfaces_blob.start + s..flat.surfaces_blob.start + e]).ok()
         } else {
             None
         }
     }
 
-    pub fn lookup(&self, reading: &str) -> Option<usize> {
+    #[inline]
+    fn block_first_key(&self, b: &BlockedV3Layout, bi: usize) -> &[u8] {
+        let s = self.u32_at(b.key_offsets_at, bi);
+        let e = self.u32_at(b.key_offsets_at, bi + 1);
+        if s <= e && e <= b.keys_blob.len() {
+            &self.bytes[b.keys_blob.start + s..b.keys_blob.start + e]
+        } else {
+            &[]
+        }
+    }
+
+    fn decode_block_v3(&self, b: &BlockedV3Layout, bi: usize) -> Option<DecodedBlock> {
+        let s = self.u32_at(b.data_offsets_at, bi);
+        let e = self.u32_at(b.data_offsets_at, bi + 1);
+        if s > e || e > b.blocks_len {
+            return None;
+        }
+        let raw = inflate_raw(&self.bytes[b.blocks_offset + s..b.blocks_offset + e]).ok()?;
+        let mut readings = Vec::with_capacity(b.block_size.min(256));
+        let mut entries = Vec::with_capacity(b.block_size.min(256) * 2);
+        let mut spans = Vec::with_capacity(b.block_size.min(256));
+        let mut prev_r: Vec<u8> = Vec::with_capacity(32);
+        let mut p = 0usize;
+
+        while p < raw.len() {
+            if p + 2 > raw.len() {
+                return None;
+            }
+            let lcp = raw[p] as usize;
+            let suf_len = raw[p + 1] as usize;
+            p += 2;
+            if lcp > prev_r.len() || p + suf_len + 2 > raw.len() {
+                return None;
+            }
+            prev_r.truncate(lcp);
+            prev_r.extend_from_slice(&raw[p..p + suf_len]);
+            p += suf_len;
+            let r_str = std::str::from_utf8(&prev_r).ok()?.to_string();
+
+            let mozc_cnt = raw[p] as usize;
+            let sud_cnt = raw[p + 1] as usize;
+            p += 2;
+
+            let m_start = entries.len() as u32;
+            for _ in 0..mozc_cnt {
+                if p + 1 > raw.len() {
+                    return None;
+                }
+                let slen = raw[p] as usize;
+                p += 1;
+                if p + slen + 2 > raw.len() {
+                    return None;
+                }
+                let surf = std::str::from_utf8(&raw[p..p + slen]).ok()?.to_string();
+                p += slen;
+                let cost = i16::from_le_bytes([raw[p], raw[p + 1]]) as i32;
+                p += 2;
+                entries.push((surf, cost));
+            }
+            let s_start = entries.len() as u32;
+            for _ in 0..sud_cnt {
+                if p + 1 > raw.len() {
+                    return None;
+                }
+                let slen = raw[p] as usize;
+                p += 1;
+                if p + slen + 2 > raw.len() {
+                    return None;
+                }
+                let surf = std::str::from_utf8(&raw[p..p + slen]).ok()?.to_string();
+                p += slen;
+                let cost = i16::from_le_bytes([raw[p], raw[p + 1]]) as i32;
+                p += 2;
+                entries.push((surf, cost));
+            }
+            let end = entries.len() as u32;
+            readings.push(r_str);
+            spans.push((m_start, s_start, end));
+        }
+
+        Some(DecodedBlock {
+            readings,
+            entries,
+            spans,
+        })
+    }
+
+    /// Unified lookup invoking callbacks for Mozc and Sudachi entries without extra copies.
+    /// Works seamlessly for flat v1/v2 and block-compressed v3 dictionaries.
+    pub fn visit_entries<FM, FS>(&self, reading: &str, mut on_mozc: FM, mut on_sudachi: FS) -> bool
+    where
+        FM: FnMut(&str, i32),
+        FS: FnMut(&str, i32),
+    {
+        match &self.inner {
+            DictInner::Flat(flat) => {
+                let Some(ri) = self.lookup_flat(flat, reading) else {
+                    return false;
+                };
+                let ms = self.u32_at(flat.entry_starts, ri);
+                let ss = self.u32_at(flat.sudachi_starts, ri);
+                let ee = self.u32_at(flat.entry_starts, ri + 1);
+                for (surf, cost) in self.iter_entries_flat(flat, ms, ss) {
+                    on_mozc(surf, cost);
+                }
+                for (surf, cost) in self.iter_entries_flat(flat, ss, ee) {
+                    on_sudachi(surf, cost);
+                }
+                true
+            }
+            DictInner::Blocked(b) => {
+                if b.block_count == 0 {
+                    return false;
+                }
+                let key = reading.as_bytes();
+                if key < self.block_first_key(b, 0) {
+                    return false;
+                }
+                // Find the largest block index `bi` such that `first_key(bi) <= key`.
+                let (mut lo, mut hi) = (0usize, b.block_count);
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if self.block_first_key(b, mid) <= key {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let bi = lo;
+                let Ok(mut cache) = b.cache.lock() else {
+                    return false;
+                };
+                let block = if let Some(hit) = cache.get_mut(bi) {
+                    &*hit
+                } else {
+                    let Some(decoded) = self.decode_block_v3(b, bi) else {
+                        return false;
+                    };
+                    cache.insert_and_get(bi, decoded)
+                };
+                let Ok(ri) = block.readings.binary_search_by(|r| r.as_str().cmp(reading)) else {
+                    return false;
+                };
+                let (m_start, s_start, end) = block.spans[ri];
+                for (surf, cost) in &block.entries[m_start as usize..s_start as usize] {
+                    on_mozc(surf.as_str(), *cost);
+                }
+                for (surf, cost) in &block.entries[s_start as usize..end as usize] {
+                    on_sudachi(surf.as_str(), *cost);
+                }
+                true
+            }
+        }
+    }
+
+    fn lookup_flat(&self, flat: &FlatLayout, reading: &str) -> Option<usize> {
         let key = reading.as_bytes();
         let (mut lo, mut hi) = (0usize, self.reading_count);
         while lo < hi {
             let mid = lo + (hi - lo) / 2;
-            match self.reading_bytes(mid).cmp(key) {
+            match self.reading_bytes_flat(flat, mid).cmp(key) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => return Some(mid),
@@ -162,35 +443,81 @@ impl Dictionary {
         None
     }
 
-    /// Returns `(surface, cost)` pairs from Mozc entries for reading index `i`.
+    pub fn lookup(&self, reading: &str) -> Option<usize> {
+        match &self.inner {
+            DictInner::Flat(flat) => self.lookup_flat(flat, reading),
+            DictInner::Blocked(_) => None,
+        }
+    }
+
+    /// Returns `(surface, cost)` pairs from Mozc entries for reading index `i` (v1/v2 only).
     pub fn mozc_entries(&self, i: usize) -> impl Iterator<Item = (&str, i32)> + '_ {
-        let start = self.u32_at(self.entry_starts, i);
-        let end = self.u32_at(self.sudachi_starts, i);
-        self.iter_entries(start, end)
-    }
-
-    /// Returns `(surface, cost)` pairs from Sudachi entries for reading index `i`.
-    pub fn sudachi_entries(&self, i: usize) -> impl Iterator<Item = (&str, i32)> + '_ {
-        let start = self.u32_at(self.sudachi_starts, i);
-        let end = self.u32_at(self.entry_starts, i + 1);
-        self.iter_entries(start, end)
-    }
-
-    fn iter_entries(&self, start: usize, end: usize) -> impl Iterator<Item = (&str, i32)> + '_ {
+        let (flat_opt, start, end) = match &self.inner {
+            DictInner::Flat(flat) => (
+                Some(flat),
+                self.u32_at(flat.entry_starts, i),
+                self.u32_at(flat.sudachi_starts, i),
+            ),
+            DictInner::Blocked(_) => (None, 0, 0),
+        };
         let safe_end = end.min(self.entry_count);
         let safe_start = start.min(safe_end);
         (safe_start..safe_end).filter_map(move |idx| {
-            let off = self.entries_at + idx * 8;
+            let flat = flat_opt?;
+            let off = flat.entries_at + idx * 8;
             if off + 8 > self.bytes.len() {
                 return None;
             }
             let id = u32::from_le_bytes(self.bytes[off..off + 4].try_into().unwrap()) as usize;
             let cost = i32::from_le_bytes(self.bytes[off + 4..off + 8].try_into().unwrap());
-            Some((self.surface_str(id)?, cost))
+            Some((self.surface_str_flat(flat, id)?, cost))
         })
     }
 
-    /// Builds a tiny in-memory `MTSMDICT` dictionary (useful for unit tests and zero-asset fallback).
+    /// Returns `(surface, cost)` pairs from Sudachi entries for reading index `i` (v1/v2 only).
+    pub fn sudachi_entries(&self, i: usize) -> impl Iterator<Item = (&str, i32)> + '_ {
+        let (flat_opt, start, end) = match &self.inner {
+            DictInner::Flat(flat) => (
+                Some(flat),
+                self.u32_at(flat.sudachi_starts, i),
+                self.u32_at(flat.entry_starts, i + 1),
+            ),
+            DictInner::Blocked(_) => (None, 0, 0),
+        };
+        let safe_end = end.min(self.entry_count);
+        let safe_start = start.min(safe_end);
+        (safe_start..safe_end).filter_map(move |idx| {
+            let flat = flat_opt?;
+            let off = flat.entries_at + idx * 8;
+            if off + 8 > self.bytes.len() {
+                return None;
+            }
+            let id = u32::from_le_bytes(self.bytes[off..off + 4].try_into().unwrap()) as usize;
+            let cost = i32::from_le_bytes(self.bytes[off + 4..off + 8].try_into().unwrap());
+            Some((self.surface_str_flat(flat, id)?, cost))
+        })
+    }
+
+    fn iter_entries_flat<'a>(
+        &'a self,
+        flat: &'a FlatLayout,
+        start: usize,
+        end: usize,
+    ) -> impl Iterator<Item = (&'a str, i32)> + 'a {
+        let safe_end = end.min(self.entry_count);
+        let safe_start = start.min(safe_end);
+        (safe_start..safe_end).filter_map(move |idx| {
+            let off = flat.entries_at + idx * 8;
+            if off + 8 > self.bytes.len() {
+                return None;
+            }
+            let id = u32::from_le_bytes(self.bytes[off..off + 4].try_into().unwrap()) as usize;
+            let cost = i32::from_le_bytes(self.bytes[off + 4..off + 8].try_into().unwrap());
+            Some((self.surface_str_flat(flat, id)?, cost))
+        })
+    }
+
+    /// Builds a tiny in-memory `MTSMDICT` v2 dictionary (useful for unit tests and zero-asset fallback).
     pub fn build_simple(entries: &[(&str, &[(&str, i32)])]) -> Self {
         let mut sorted: Vec<(&str, &[(&str, i32)])> = entries.to_vec();
         sorted.sort_by_key(|&(r, _)| r.as_bytes());
@@ -257,6 +584,126 @@ impl Dictionary {
         out.resize(out.len().next_multiple_of(4), 0);
         out.extend_from_slice(&surf_blob);
         Self::from_bytes(out).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod v3_tests {
+    use super::*;
+
+    fn stored_deflate(payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x01u8]; // bfinal=1, btype=0
+        let len = payload.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn encode_block(records: &[(&str, &[(&str, i16)], &[(&str, i16)])]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        let mut prev = b"".as_slice();
+        for &(reading, mozc, sud) in records {
+            let rb = reading.as_bytes();
+            let lcp = prev
+                .iter()
+                .zip(rb.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let suf = &rb[lcp..];
+            raw.push(lcp as u8);
+            raw.push(suf.len() as u8);
+            raw.extend_from_slice(suf);
+            raw.push(mozc.len() as u8);
+            raw.push(sud.len() as u8);
+            for &(surf, cost) in mozc.iter().chain(sud.iter()) {
+                let sb = surf.as_bytes();
+                raw.push(sb.len() as u8);
+                raw.extend_from_slice(sb);
+                raw.extend_from_slice(&cost.to_le_bytes());
+            }
+            prev = rb;
+        }
+        stored_deflate(&raw)
+    }
+
+    #[test]
+    fn test_v3_blocked_dict_visit_entries() {
+        let b0 = encode_block(&[
+            ("きょう", &[("今日", 1500), ("京", 4200)], &[("きょう", 8000)]),
+            ("きょうと", &[("京都", 1400)], &[]),
+        ]);
+        let b1 = encode_block(&[("すわいぷ", &[], &[("Swype", 5000), ("スワイプ", 9000)])]);
+
+        let mut key_offs = Vec::new();
+        let mut keys_blob = Vec::new();
+        for k in ["きょう", "すわいぷ"] {
+            key_offs.push(keys_blob.len() as u32);
+            keys_blob.extend_from_slice(k.as_bytes());
+        }
+        key_offs.push(keys_blob.len() as u32);
+
+        let data_offs = vec![0u32, b0.len() as u32, (b0.len() + b1.len()) as u32];
+        let mut index = Vec::new();
+        for v in &key_offs {
+            index.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in &data_offs {
+            index.extend_from_slice(&v.to_le_bytes());
+        }
+        index.extend_from_slice(&keys_blob);
+        let index_len = index.len();
+        let blocks_offset = HEADER_LEN + index_len.next_multiple_of(4);
+        let mut blocks = Vec::new();
+        blocks.extend_from_slice(&b0);
+        blocks.extend_from_slice(&b1);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(MAGIC);
+        for f in [
+            3u32,
+            60,
+            10,
+            3,
+            6,
+            2,
+            2,
+            HEADER_LEN as u32,
+            index_len as u32,
+            blocks_offset as u32,
+            blocks.len() as u32,
+        ] {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        out.resize(HEADER_LEN, 0);
+        out.extend_from_slice(&index);
+        out.resize(blocks_offset, 0);
+        out.extend_from_slice(&blocks);
+
+        let dict = Dictionary::from_bytes(out).expect("parse v3 dict");
+        assert_eq!(dict.reading_count, 3);
+        assert_eq!(dict.entry_count, 6);
+
+        let mut m = Vec::new();
+        let mut s = Vec::new();
+        assert!(dict.visit_entries("きょう", |sf, c| m.push((sf.to_string(), c)), |sf, c| s.push((sf.to_string(), c))));
+        assert_eq!(m, vec![("今日".into(), 1500), ("京".into(), 4200)]);
+        assert_eq!(s, vec![("きょう".into(), 8000)]);
+
+        m.clear();
+        s.clear();
+        assert!(dict.visit_entries("きょうと", |sf, c| m.push((sf.to_string(), c)), |sf, c| s.push((sf.to_string(), c))));
+        assert_eq!(m, vec![("京都".into(), 1400)]);
+        assert!(s.is_empty());
+
+        m.clear();
+        s.clear();
+        assert!(dict.visit_entries("すわいぷ", |sf, c| m.push((sf.to_string(), c)), |sf, c| s.push((sf.to_string(), c))));
+        assert!(m.is_empty());
+        assert_eq!(s, vec![("Swype".into(), 5000), ("スワイプ".into(), 9000)]);
+
+        assert!(!dict.visit_entries("あああ", |_, _| {}, |_, _| {}));
+        assert!(!dict.visit_entries("んんん", |_, _| {}, |_, _| {}));
     }
 }
 

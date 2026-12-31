@@ -319,18 +319,20 @@ class ToraHimeImeService : InputMethodService() {
         clipboardStore.syncFromSystemClipboard()
         val mode = prefs.engineMode
         val incog = prefs.incognitoMode
-        val hasLexicon = modelManager.isLexiconDownloaded()
-        val bestMitsumeDir = if (hasLexicon) modelManager.findBestMitsumeDir() else null
+        val bestMitsumeDir = modelManager.findBestMitsumeDir()
         engineExec.execute {
+            val liteDict = modelManager.ensureBundledLiteLexicon()
             if (ToraHimeNative.ensureLoaded()) {
                 ToraHimeNative.setMode(mode.wireName)
                 ToraHimeNative.setIncognito(incog)
-                if (bestMitsumeDir != null) {
-                    val status = runCatching {
-                        org.json.JSONObject(ToraHimeNative.getStatusJson())
-                    }.getOrNull()
-                    if (status?.optBoolean("mitsume_dict_loaded", false) != true) {
+                val status = runCatching {
+                    org.json.JSONObject(ToraHimeNative.getStatusJson())
+                }.getOrNull()
+                if (status?.optBoolean("mitsume_dict_loaded", false) != true) {
+                    if (bestMitsumeDir != null) {
                         ToraHimeNative.loadMitsume(bestMitsumeDir.absolutePath)
+                    } else if (liteDict != null) {
+                        ToraHimeNative.loadLexicon(liteDict.absolutePath)
                     }
                 }
             }
@@ -424,6 +426,7 @@ class ToraHimeImeService : InputMethodService() {
         val incog = prefs.incognitoMode
 
         engineExec.execute {
+            val liteDict = modelManager.ensureBundledLiteLexicon()
             if (!ToraHimeNative.ensureLoaded()) return@execute
             ToraHimeNative.setLayoutJson("12key", l12)
             ToraHimeNative.setLayoutJson("qwerty", lq)
@@ -434,6 +437,8 @@ class ToraHimeImeService : InputMethodService() {
             ToraHimeNative.setIncognito(incog)
             if (mDir != null) {
                 ToraHimeNative.loadMitsume(mDir.absolutePath)
+            } else if (liteDict != null) {
+                ToraHimeNative.loadLexicon(liteDict.absolutePath)
             }
             if (ngFile != null) {
                 ToraHimeNative.loadNagamochiGguf(ngFile.absolutePath, true)

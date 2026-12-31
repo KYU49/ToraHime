@@ -60,6 +60,17 @@ echo "==> Verifying JNI symbol exports..."
 echo "==> Verifying 16KB ELF LOAD segment alignment..."
 "$READELF" -l "$SO_DST_DIR/libtorahime_ffi.so" | grep -A 1 "LOAD" | head -n 12
 
+ASSETS_DIR="$ROOT/android/app/src/main/assets"
+mkdir -p "$ASSETS_DIR"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ASSETS_DIR/THIRD_PARTY_NOTICES.md"
+if [[ ! -f "$ASSETS_DIR/lexicon_lite.dict" && -n "${TORAHIME_FULL_LEXICON:-}" && -f "$TORAHIME_FULL_LEXICON" ]]; then
+  echo "==> Building bundled lexicon_lite.dict from $TORAHIME_FULL_LEXICON..."
+  python3 "$ROOT/scripts/build_lite_dict.py" --input "$TORAHIME_FULL_LEXICON" --output "$ASSETS_DIR/lexicon_lite.dict"
+fi
+if [[ -f "$ASSETS_DIR/lexicon_lite.dict" ]]; then
+  echo "==> Bundled asset: $ASSETS_DIR/lexicon_lite.dict ($(du -h "$ASSETS_DIR/lexicon_lite.dict" | cut -f1))"
+fi
+
 echo "==> Running Android Gradle unit tests & assembleDebug..."
 (
   export ANDROID_HOME="$SDK_DIR"
