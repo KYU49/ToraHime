@@ -1,0 +1,14 @@
+[package]
+name = "torahime-nagamochi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust SIMD RWKV-7 inference engine for Nagamochi-v1 with history & LRU correction snapshot RAG"
+
+[dependencies]
+torahime-tensor = { path = "../torahime-tensor" }
+half.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,273 @@
+pub mod distortion;
+pub mod glide;
+pub mod presets;
+pub mod schema;
+
+pub use distortion::{DistortionProfile, KeyDistortion, KeyPolygon};
+pub use glide::{GlideCandidate, GlideDecoder, LanguageHint, TouchPoint};
+pub use presets::{compact_qwerty_layout, default_12key_layout, default_qwerty_layout};
+pub use schema::{
+    FlickDirection, FlickMap, KeyAction, KeyRect, KeyRole, KeySpec, KeyboardKind,
+    KeyboardLayoutSpec,
+};
+
+/// Cycles Japanese dakuten / handakuten / small-kana modifier (`゛゜小` key on 12-key).
+pub fn cycle_kana_modifier(ch: char) -> Option<char> {
+    let table: &[&[char]] = &[
+        &['あ', 'ぁ'], &['い', 'ぃ'], &['う', 'ぅ', 'ゔ'], &['え', 'ぇ'], &['お', 'ぉ'],
+        &['か', 'が'], &['き', 'ぎ'], &['く', 'ぐ'], &['け', 'げ'], &['こ', 'ご'],
+        &['さ', 'ざ'], &['し', 'じ'], &['す', 'ず'], &['せ', 'ぜ'], &['そ', 'ぞ'],
+        &['た', 'だ'], &['ち', 'ぢ'], &['つ', 'っ', 'づ'], &['て', 'で'], &['と', 'ど'],
+        &['は', 'ば', 'ぱ'], &['ひ', 'び', 'ぴ'], &['ふ', 'ぶ', 'ぷ'], &['へ', 'べ', 'ぺ'], &['ほ', 'ぼ', 'ぽ'],
+        &['や', 'ゃ'], &['ゆ', 'ゅ'], &['よ', 'ょ'], &['わ', 'ゎ'],
+    ];
+    for cycle in table {
+        if let Some(pos) = cycle.iter().position(|&c| c == ch) {
+            return Some(cycle[(pos + 1) % cycle.len()]);
+        }
+    }
+    None
+}
+
+/// Converts ASCII romaji input (supporting Hepburn & Kunrei, `nn`/`n`, gemination `tt` -> `っt`, `ー`) to hiragana.
+pub fn romaji_to_hiragana(input: &str) -> String {
+    let mut out = String::new();
+    let lower = input.to_ascii_lowercase();
+    let chars: Vec<char> = lower.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        // Long dash
+        if chars[i] == '-' {
+            out.push('ー');
+            i += 1;
+            continue;
+        }
+        // Double consonant gemination -> っ
+        if i + 1 < chars.len()
+            && chars[i] == chars[i + 1]
+            && chars[i].is_ascii_alphabetic()
+            && !matches!(chars[i], 'a' | 'i' | 'u' | 'e' | 'o' | 'n')
+        {
+            out.push('っ');
+            i += 1;
+            continue;
+        }
+        // 3-char match
+        if i + 3 <= chars.len() {
+            let s3: String = chars[i..i + 3].iter().collect();
+            if let Some(h) = match_romaji_3(&s3) {
+                out.push_str(h);
+                i += 3;
+                continue;
+            }
+        }
+        // 2-char match
+        if i + 2 <= chars.len() {
+            let s2: String = chars[i..i + 2].iter().collect();
+            if s2 == "nn" {
+                out.push('ん');
+                i += 2;
+                continue;
+            }
+            if let Some(h) = match_romaji_2(&s2) {
+                out.push_str(h);
+                i += 2;
+                continue;
+            }
+        }
+        // Single vowel or standalone 'n' before consonant
+        match chars[i] {
+            'a' => { out.push('あ'); i += 1; }
+            'i' => { out.push('い'); i += 1; }
+            'u' => { out.push('う'); i += 1; }
+            'e' => { out.push('え'); i += 1; }
+            'o' => { out.push('お'); i += 1; }
+            'n' => {
+                if i + 1 < chars.len() && !matches!(chars[i + 1], 'a' | 'i' | 'u' | 'e' | 'o' | 'y') {
+                    out.push('ん');
+                    i += 1;
+                } else {
+                    out.push('n');
+                    i += 1;
+                }
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn match_romaji_3(s: &str) -> Option<&'static str> {
+    Some(match s {
+        "kya" => "きゃ", "kyu" => "きゅ", "kyo" => "きょ",
+        "sha" | "sya" => "しゃ", "shu" | "syu" => "しゅ", "sho" | "syo" => "しょ", "shi" => "し",
+        "cha" | "tya" => "ちゃ", "chu" | "tyu" => "ちゅ", "cho" | "tyo" => "ちょ", "chi" => "ち",
+        "tsu" => "つ",
+        "nya" => "にゃ", "nyu" => "にゅ", "nyo" => "にょ",
+        "hya" => "ひゃ", "hyu" => "ひゅ", "hyo" => "ひょ",
+        "mya" => "みゃ", "myu" => "みゅ", "myo" => "みょ",
+        "rya" => "りゃ", "ryu" => "りゅ", "ryo" => "りょ",
+        "gya" => "ぎゃ", "gyu" => "ぎゅ", "gyo" => "ぎょ",
+        "jya" | "zya" => "じゃ", "jyu" | "zyu" => "じゅ", "jyo" | "zyo" => "じょ",
+        "bya" => "びゃ", "byu" => "びゅ", "byo" => "びょ",
+        "pya" => "ぴゃ", "pyu" => "ぴゅ", "pyo" => "ぴょ",
+        "dya" => "ぢゃ", "dyu" => "ぢゅ", "dyo" => "ぢょ",
+        "xya" | "lya" => "ゃ", "xyu" | "lyu" => "ゅ", "xyo" | "lyo" => "ょ",
+        "xtu" | "ltu" => "っ",
+        "she" => "しぇ", "che" => "ちぇ", "fua" => "ふぁ",
+        _ => return None,
+    })
+}
+
+fn match_romaji_2(s: &str) -> Option<&'static str> {
+    Some(match s {
+        "ka" => "か", "ki" => "き", "ku" => "く", "ke" => "け", "ko" => "こ",
+        "sa" => "さ", "si" => "し", "su" => "す", "se" => "せ", "so" => "そ",
+        "ta" => "た", "ti" => "ち", "tu" => "つ", "te" => "て", "to" => "と",
+        "na" => "な", "ni" => "に", "nu" => "ぬ", "ne" => "ね", "no" => "の",
+        "ha" => "は", "hi" => "ひ", "hu" | "fu" => "ふ", "he" => "へ", "ho" => "ほ",
+        "ma" => "ま", "mi" => "み", "mu" => "む", "me" => "め", "mo" => "も",
+        "ya" => "や", "yu" => "ゆ", "yo" => "よ",
+        "ra" => "ら", "ri" => "り", "ru" => "る", "re" => "れ", "ro" => "ろ",
+        "wa" => "わ", "wi" => "うぃ", "we" => "うぇ", "wo" => "を",
+        "ga" => "が", "gi" => "ぎ", "gu" => "ぐ", "ge" => "げ", "go" => "ご",
+        "za" => "ざ", "zi" | "ji" => "じ", "zu" => "ず", "ze" => "ぜ", "zo" => "ぞ",
+        "da" => "だ", "di" => "ぢ", "du" => "づ", "de" => "で", "do" => "ど",
+        "ba" => "ば", "bi" => "び", "bu" => "ぶ", "be" => "べ", "bo" => "ぼ",
+        "pa" => "ぱ", "pi" => "ぴ", "pu" => "ぷ", "pe" => "ぺ", "po" => "ぽ",
+        "ja" => "じゃ", "ju" => "じゅ", "jo" => "じょ", "je" => "じぇ",
+        "fa" => "ふぁ", "fi" => "ふぃ", "fe" => "ふぇ", "fo" => "ふぉ",
+        "va" => "ゔぁ", "vi" => "ゔぃ", "vu" => "ゔ", "ve" => "ゔぇ", "vo" => "ゔぉ",
+        "xa" | "la" => "ぁ", "xi" | "li" => "ぃ", "xu" | "lu" => "ぅ",
+        "xe" | "le" => "ぇ", "xo" | "lo" => "ぉ",
+        _ => return None,
+    })
+}
+
+/// Manages active 12-key & QWERTY layouts, distortion profiles, and glide decoder together.
+pub struct LayoutManager {
+    pub twelve_key: KeyboardLayoutSpec,
+    pub qwerty: KeyboardLayoutSpec,
+    pub distortion_12key: DistortionProfile,
+    pub glide: GlideDecoder,
+}
+
+impl Default for LayoutManager {
+    fn default() -> Self {
+        let twelve_key = default_12key_layout();
+        let qwerty = default_qwerty_layout();
+        let distortion_12key = DistortionProfile::new(&twelve_key.id);
+        let glide = GlideDecoder::from_layout(&qwerty);
+        Self {
+            twelve_key,
+            qwerty,
+            distortion_12key,
+            glide,
+        }
+    }
+}
+
+impl LayoutManager {
+    pub fn set_qwerty_layout(&mut self, layout: KeyboardLayoutSpec) {
+        self.glide.update_layout(&layout);
+        self.qwerty = layout;
+    }
+
+    pub fn set_12key_layout(&mut self, layout: KeyboardLayoutSpec) {
+        self.twelve_key = layout;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_globe_and_enter_locked_across_layouts() {
+        let l12 = default_12key_layout();
+        let lqw = default_qwerty_layout();
+        let lqwc = compact_qwerty_layout();
+
+        assert_eq!(l12.globe_rect(), lqw.globe_rect());
+        assert_eq!(l12.globe_rect(), lqwc.globe_rect());
+        assert_eq!(l12.find_key("enter").unwrap().rect, lqw.find_key("enter").unwrap().rect);
+        // Verify ☆123 is full 1-cell width (0.20) with Emoji on long-press.
+        let sym = l12.find_key("symbols").unwrap();
+        assert!((sym.rect.w - 0.20).abs() < 1e-6);
+        assert_eq!(sym.long_press, Some(KeyAction::OpenEmoji));
+    }
+
+    #[test]
+    fn test_empty_flick_slot_assignment_and_json_roundtrip() {
+        let mut l12 = default_12key_layout();
+        let empty = l12.find_key("ya").unwrap().flick.as_ref().unwrap().empty_directions();
+        assert!(empty.contains(&FlickDirection::Left));
+        assert!(empty.contains(&FlickDirection::Right));
+
+        assert!(l12.assign_flick_slot("ya", FlickDirection::Left, Some(KeyAction::Text("（".into()))));
+        let json = l12.to_json_pretty().unwrap();
+        let parsed = KeyboardLayoutSpec::from_json(&json).unwrap();
+        assert_eq!(
+            parsed.find_key("ya").unwrap().flick.as_ref().unwrap().get(FlickDirection::Left),
+            Some(&KeyAction::Text("（".into()))
+        );
+    }
+
+    #[test]
+    fn test_distortion_warps_hit_area_and_flick_angle() {
+        let l12 = default_12key_layout();
+        let mut prof = DistortionProfile::new(&l12.id);
+        let mut d = KeyDistortion::default();
+        // Shift `ka` center right by 0.06 and expand its Voronoi weight.
+        d.center_offset = [0.06, 0.0];
+        d.voronoi_weight = 0.01;
+        // Twist flick frame so slightly tilted right-down gesture still maps to Right.
+        d.rotation_rad = 0.45;
+        prof.set_key("ka", d);
+
+        let key_hit = prof.resolve_touch_key(&l12, 0.62, 0.125);
+        assert_eq!(key_hit, Some("ka"), "expected warped ka to capture borderline touch");
+
+        let dir = prof.resolve_flick_direction("ka", 0.09, 0.05);
+        assert_eq!(dir, FlickDirection::Right, "expected rotated flick to resolve to Right");
+
+        let polys = prof.compute_key_polygons(&l12, 25, 16);
+        assert_eq!(polys.len(), l12.keys.len());
+        assert!(polys.iter().all(|p| !p.vertices.is_empty()));
+    }
+
+    #[test]
+    fn test_seamless_jp_en_qwerty_glide() {
+        let mgr = LayoutManager::default();
+        let pts_for = |word: &str| -> Vec<TouchPoint> {
+            word.chars()
+                .enumerate()
+                .map(|(i, ch)| {
+                    let k = mgr.qwerty.find_key(&ch.to_string()).unwrap();
+                    TouchPoint {
+                        x: k.rect.cx(),
+                        y: k.rect.cy(),
+                        t_ms: (i * 50) as f32,
+                    }
+                })
+                .collect()
+        };
+
+        let en = mgr.glide.decode(&pts_for("hello"), 5);
+        assert_eq!(en[0].text, "hello");
+        assert_eq!(en[0].lang, LanguageHint::English);
+
+        let ja = mgr.glide.decode(&pts_for("nihongo"), 5);
+        assert_eq!(ja[0].text, "にほんご");
+        assert_eq!(ja[0].lang, LanguageHint::JapaneseKana);
+
+        assert_eq!(romaji_to_hiragana("konnnitiha"), "こんにちは");
+        assert_eq!(romaji_to_hiragana("konnitiha"), "こんいちは");
+        assert_eq!(romaji_to_hiragana("torahime"), "とらひめ");
+        assert_eq!(cycle_kana_modifier('つ'), Some('っ'));
+        assert_eq!(cycle_kana_modifier('っ'), Some('づ'));
+    }
+}

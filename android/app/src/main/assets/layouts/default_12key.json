@@ -1,0 +1,617 @@
+{
+  "id": "default_12key",
+  "name": "日本語 12キー (寅姫)",
+  "kind": "twelve_key",
+  "keys": [
+    {
+      "id": "undo",
+      "label": "↶",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "undo"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "a",
+      "label": "あ",
+      "sub_label": null,
+      "rect": {
+        "x": 0.2,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "あ"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "あ"
+        },
+        "left": {
+          "type": "text",
+          "value": "い"
+        },
+        "up": {
+          "type": "text",
+          "value": "う"
+        },
+        "right": {
+          "type": "text",
+          "value": "え"
+        },
+        "down": {
+          "type": "text",
+          "value": "お"
+        }
+      }
+    },
+    {
+      "id": "ka",
+      "label": "か",
+      "sub_label": null,
+      "rect": {
+        "x": 0.4,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "か"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "か"
+        },
+        "left": {
+          "type": "text",
+          "value": "き"
+        },
+        "up": {
+          "type": "text",
+          "value": "く"
+        },
+        "right": {
+          "type": "text",
+          "value": "け"
+        },
+        "down": {
+          "type": "text",
+          "value": "こ"
+        }
+      }
+    },
+    {
+      "id": "sa",
+      "label": "さ",
+      "sub_label": null,
+      "rect": {
+        "x": 0.6,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "さ"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "さ"
+        },
+        "left": {
+          "type": "text",
+          "value": "し"
+        },
+        "up": {
+          "type": "text",
+          "value": "す"
+        },
+        "right": {
+          "type": "text",
+          "value": "せ"
+        },
+        "down": {
+          "type": "text",
+          "value": "そ"
+        }
+      }
+    },
+    {
+      "id": "backspace",
+      "label": "⌫",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "backspace"
+      },
+      "long_press": {
+        "type": "custom_command",
+        "value": "delete_word"
+      },
+      "flick": {
+        "center": {
+          "type": "backspace"
+        },
+        "left": {
+          "type": "custom_command",
+          "value": "delete_word"
+        },
+        "up": null,
+        "right": null,
+        "down": null
+      }
+    },
+    {
+      "id": "left",
+      "label": "←",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "cursor_left"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "ta",
+      "label": "た",
+      "sub_label": null,
+      "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "た"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "た"
+        },
+        "left": {
+          "type": "text",
+          "value": "ち"
+        },
+        "up": {
+          "type": "text",
+          "value": "つ"
+        },
+        "right": {
+          "type": "text",
+          "value": "て"
+        },
+        "down": {
+          "type": "text",
+          "value": "と"
+        }
+      }
+    },
+    {
+      "id": "na",
+      "label": "な",
+      "sub_label": null,
+      "rect": {
+        "x": 0.4,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "な"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "な"
+        },
+        "left": {
+          "type": "text",
+          "value": "に"
+        },
+        "up": {
+          "type": "text",
+          "value": "ぬ"
+        },
+        "right": {
+          "type": "text",
+          "value": "ね"
+        },
+        "down": {
+          "type": "text",
+          "value": "の"
+        }
+      }
+    },
+    {
+      "id": "ha",
+      "label": "は",
+      "sub_label": null,
+      "rect": {
+        "x": 0.6,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "は"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "は"
+        },
+        "left": {
+          "type": "text",
+          "value": "ひ"
+        },
+        "up": {
+          "type": "text",
+          "value": "ふ"
+        },
+        "right": {
+          "type": "text",
+          "value": "へ"
+        },
+        "down": {
+          "type": "text",
+          "value": "ほ"
+        }
+      }
+    },
+    {
+      "id": "right",
+      "label": "→",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "cursor_right"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "symbols",
+      "label": "☆123",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "symbols",
+      "tap": {
+        "type": "open_symbols"
+      },
+      "long_press": {
+        "type": "open_emoji"
+      },
+      "flick": {
+        "center": {
+          "type": "open_symbols"
+        },
+        "left": null,
+        "up": {
+          "type": "open_emoji"
+        },
+        "right": null,
+        "down": null
+      }
+    },
+    {
+      "id": "ma",
+      "label": "ま",
+      "sub_label": null,
+      "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "ま"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "ま"
+        },
+        "left": {
+          "type": "text",
+          "value": "み"
+        },
+        "up": {
+          "type": "text",
+          "value": "む"
+        },
+        "right": {
+          "type": "text",
+          "value": "め"
+        },
+        "down": {
+          "type": "text",
+          "value": "も"
+        }
+      }
+    },
+    {
+      "id": "ya",
+      "label": "や",
+      "sub_label": null,
+      "rect": {
+        "x": 0.4,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "や"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "や"
+        },
+        "left": null,
+        "up": {
+          "type": "text",
+          "value": "ゆ"
+        },
+        "right": null,
+        "down": {
+          "type": "text",
+          "value": "よ"
+        }
+      }
+    },
+    {
+      "id": "ra",
+      "label": "ら",
+      "sub_label": null,
+      "rect": {
+        "x": 0.6,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "ら"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "ら"
+        },
+        "left": {
+          "type": "text",
+          "value": "り"
+        },
+        "up": {
+          "type": "text",
+          "value": "る"
+        },
+        "right": {
+          "type": "text",
+          "value": "れ"
+        },
+        "down": {
+          "type": "text",
+          "value": "ろ"
+        }
+      }
+    },
+    {
+      "id": "space",
+      "label": "空白",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "space",
+      "tap": {
+        "type": "space"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "globe",
+      "label": "🌐",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "globe",
+      "tap": {
+        "type": "globe_switch"
+      },
+      "long_press": {
+        "type": "custom_command",
+        "value": "ime_picker"
+      },
+      "flick": null
+    },
+    {
+      "id": "modifier",
+      "label": "゛゜小",
+      "sub_label": null,
+      "rect": {
+        "x": 0.2,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "modifier_cycle"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "modifier_cycle"
+        },
+        "left": null,
+        "up": null,
+        "right": null,
+        "down": null
+      }
+    },
+    {
+      "id": "wa",
+      "label": "わ",
+      "sub_label": null,
+      "rect": {
+        "x": 0.4,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "わ"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "わ"
+        },
+        "left": {
+          "type": "text",
+          "value": "を"
+        },
+        "up": {
+          "type": "text",
+          "value": "ん"
+        },
+        "right": {
+          "type": "text",
+          "value": "ー"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "punct",
+      "label": "、。?!",
+      "sub_label": null,
+      "rect": {
+        "x": 0.6,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "、"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "、"
+        },
+        "left": {
+          "type": "text",
+          "value": "。"
+        },
+        "up": {
+          "type": "text",
+          "value": "？"
+        },
+        "right": {
+          "type": "text",
+          "value": "！"
+        },
+        "down": {
+          "type": "text",
+          "value": "…"
+        }
+      }
+    },
+    {
+      "id": "enter",
+      "label": "⏎",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "primary_action",
+      "tap": {
+        "type": "enter"
+      },
+      "long_press": null,
+      "flick": null
+    }
+  ]
+}

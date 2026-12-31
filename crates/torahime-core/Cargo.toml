@@ -1,0 +1,20 @@
+[package]
+name = "torahime-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified ToraHime IME engine combining Mitsume, Nagamochi (RWKV-7), adaptive layouts, and CLI benchmark"
+
+[dependencies]
+torahime-tensor = { path = "../torahime-tensor" }
+torahime-mitsume = { path = "../torahime-mitsume" }
+torahime-nagamochi = { path = "../torahime-nagamochi" }
+torahime-layout = { path = "../torahime-layout" }
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[[bin]]
+name = "torahime-cli"
+path = "src/bin/torahime-cli.rs"

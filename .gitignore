@@ -1,0 +1,43 @@
+# Rust build outputs
+/target
+Cargo.lock
+
+# Downloaded models and dictionaries (never commit weights or large dicts)
+/models/
+*.safetensors
+*.gguf
+*.dict
+*.dat
+*.bin
+*.mdict
+
+# Python scratch
+__pycache__/
+*.pyc
+.venv/
+
+# Android build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+*.apk
+*.aab
+*.so
+*.keystore
+*.jks
+
+# Windows build outputs
+windows/target/
+windows/build/
+*.dll
+*.exe
+*.msi
+*.pdb
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

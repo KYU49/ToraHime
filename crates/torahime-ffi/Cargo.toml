@@ -1,0 +1,19 @@
+[package]
+name = "torahime-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stable C ABI (for Windows TSF) and optional Android JNI bridge for ToraHime"
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = []
+android = ["dep:jni"]
+
+[dependencies]
+torahime-core = { path = "../torahime-core" }
+torahime-layout = { path = "../torahime-layout" }
+serde_json.workspace = true
+jni = { version = "0.21", optional = true }

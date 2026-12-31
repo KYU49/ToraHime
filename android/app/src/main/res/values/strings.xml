@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">寅姫</string>
+    <string name="settings_title">寅姫 (ToraHime) 設定</string>
+    <string name="subtype_japanese">日本語 (寅姫)</string>
+    <string name="commit_button">確定</string>
+    <string name="undo_button">戻す</string>
+    <string name="back_to_keyboard">戻る</string>
+</resources>

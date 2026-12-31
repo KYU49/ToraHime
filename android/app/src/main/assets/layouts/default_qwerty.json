@@ -1,0 +1,657 @@
+{
+  "id": "default_qwerty",
+  "name": "日英シームレス QWERTY (寅姫)",
+  "kind": "qwerty_seamless",
+  "keys": [
+    {
+      "id": "q",
+      "label": "q",
+      "sub_label": "1",
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "q"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "1"
+      },
+      "flick": null
+    },
+    {
+      "id": "w",
+      "label": "w",
+      "sub_label": "2",
+      "rect": {
+        "x": 0.1,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "w"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "2"
+      },
+      "flick": null
+    },
+    {
+      "id": "e",
+      "label": "e",
+      "sub_label": "3",
+      "rect": {
+        "x": 0.2,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "e"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "3"
+      },
+      "flick": null
+    },
+    {
+      "id": "r",
+      "label": "r",
+      "sub_label": "4",
+      "rect": {
+        "x": 0.3,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "r"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "4"
+      },
+      "flick": null
+    },
+    {
+      "id": "t",
+      "label": "t",
+      "sub_label": "5",
+      "rect": {
+        "x": 0.4,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "t"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "5"
+      },
+      "flick": null
+    },
+    {
+      "id": "y",
+      "label": "y",
+      "sub_label": "6",
+      "rect": {
+        "x": 0.5,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "y"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "6"
+      },
+      "flick": null
+    },
+    {
+      "id": "u",
+      "label": "u",
+      "sub_label": "7",
+      "rect": {
+        "x": 0.6,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "u"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "7"
+      },
+      "flick": null
+    },
+    {
+      "id": "i",
+      "label": "i",
+      "sub_label": "8",
+      "rect": {
+        "x": 0.7,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "i"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "8"
+      },
+      "flick": null
+    },
+    {
+      "id": "o",
+      "label": "o",
+      "sub_label": "9",
+      "rect": {
+        "x": 0.8,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "o"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "9"
+      },
+      "flick": null
+    },
+    {
+      "id": "p",
+      "label": "p",
+      "sub_label": "0",
+      "rect": {
+        "x": 0.90000004,
+        "y": 0.0,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "p"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "0"
+      },
+      "flick": null
+    },
+    {
+      "id": "a",
+      "label": "a",
+      "sub_label": null,
+      "rect": {
+        "x": 0.05,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "a"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "s",
+      "label": "s",
+      "sub_label": null,
+      "rect": {
+        "x": 0.15,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "s"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "d",
+      "label": "d",
+      "sub_label": null,
+      "rect": {
+        "x": 0.25,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "d"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "f",
+      "label": "f",
+      "sub_label": null,
+      "rect": {
+        "x": 0.35000002,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "f"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "g",
+      "label": "g",
+      "sub_label": null,
+      "rect": {
+        "x": 0.45000002,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "g"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "h",
+      "label": "h",
+      "sub_label": null,
+      "rect": {
+        "x": 0.55,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "h"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "j",
+      "label": "j",
+      "sub_label": null,
+      "rect": {
+        "x": 0.65000004,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "j"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "k",
+      "label": "k",
+      "sub_label": null,
+      "rect": {
+        "x": 0.75,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "k"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "l",
+      "label": "l",
+      "sub_label": null,
+      "rect": {
+        "x": 0.85,
+        "y": 0.25,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "l"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "shift",
+      "label": "⇧",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.5,
+        "w": 0.15,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "shift"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "z",
+      "label": "z",
+      "sub_label": null,
+      "rect": {
+        "x": 0.15,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "z"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "x",
+      "label": "x",
+      "sub_label": null,
+      "rect": {
+        "x": 0.25,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "x"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "c",
+      "label": "c",
+      "sub_label": null,
+      "rect": {
+        "x": 0.35000002,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "c"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "v",
+      "label": "v",
+      "sub_label": null,
+      "rect": {
+        "x": 0.45000002,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "v"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "b",
+      "label": "b",
+      "sub_label": null,
+      "rect": {
+        "x": 0.55,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "b"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "n",
+      "label": "n",
+      "sub_label": null,
+      "rect": {
+        "x": 0.65,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "n"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "m",
+      "label": "m",
+      "sub_label": null,
+      "rect": {
+        "x": 0.75,
+        "y": 0.5,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "romaji",
+        "value": "m"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "backspace",
+      "label": "⌫",
+      "sub_label": null,
+      "rect": {
+        "x": 0.85,
+        "y": 0.5,
+        "w": 0.15,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "backspace"
+      },
+      "long_press": {
+        "type": "custom_command",
+        "value": "delete_word"
+      },
+      "flick": null
+    },
+    {
+      "id": "globe",
+      "label": "🌐",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "globe",
+      "tap": {
+        "type": "globe_switch"
+      },
+      "long_press": {
+        "type": "custom_command",
+        "value": "ime_picker"
+      },
+      "flick": null
+    },
+    {
+      "id": "symbols",
+      "label": "?123",
+      "sub_label": null,
+      "rect": {
+        "x": 0.2,
+        "y": 0.75,
+        "w": 0.12,
+        "h": 0.25
+      },
+      "role": "symbols",
+      "tap": {
+        "type": "open_symbols"
+      },
+      "long_press": {
+        "type": "open_emoji"
+      },
+      "flick": null
+    },
+    {
+      "id": "comma",
+      "label": "、,",
+      "sub_label": null,
+      "rect": {
+        "x": 0.32,
+        "y": 0.75,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "、"
+      },
+      "long_press": {
+        "type": "text",
+        "value": ","
+      },
+      "flick": null
+    },
+    {
+      "id": "space",
+      "label": "日本語 / EN",
+      "sub_label": null,
+      "rect": {
+        "x": 0.42,
+        "y": 0.75,
+        "w": 0.28,
+        "h": 0.25
+      },
+      "role": "space",
+      "tap": {
+        "type": "space"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "period",
+      "label": "。.",
+      "sub_label": null,
+      "rect": {
+        "x": 0.7,
+        "y": 0.75,
+        "w": 0.1,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "。"
+      },
+      "long_press": {
+        "type": "text",
+        "value": "."
+      },
+      "flick": null
+    },
+    {
+      "id": "enter",
+      "label": "⏎",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "primary_action",
+      "tap": {
+        "type": "enter"
+      },
+      "long_press": null,
+      "flick": null
+    }
+  ]
+}

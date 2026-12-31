@@ -1,0 +1,15 @@
+[package]
+name = "torahime-mitsume"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust SIMD Mitsume-v1 inference engine (unified lattice, CRF pruner, bidirectional CharLM)"
+
+[dependencies]
+torahime-tensor = { path = "../torahime-tensor" }
+half.workspace = true
+memmap2.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

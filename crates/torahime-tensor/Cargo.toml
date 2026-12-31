@@ -1,0 +1,13 @@
+[package]
+name = "torahime-tensor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust SIMD tensor primitives, safetensors/GGUF loaders, and quantization kernels for ToraHime"
+
+[dependencies]
+half.workspace = true
+memmap2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

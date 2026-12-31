@@ -1,0 +1,11 @@
+[package]
+name = "torahime-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Declarative JSON keyboard layouts, adaptive 12-key Power-Voronoi distortion, and seamless JP/EN QWERTY glide decoder"
+
+[dependencies]
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -1,0 +1,60 @@
+package jp.torahime.ime.nativebridge
+
+/**
+ * Direct JNI bridge to `libtorahime_ffi.so` (100% Pure Rust SIMD engine).
+ * Method names and signatures must match `crates/torahime-ffi/src/jni_api.rs` 1-to-1.
+ */
+object ToraHimeNative {
+    @Volatile
+    private var loaded: Boolean = false
+
+    fun ensureLoaded(): Boolean {
+        if (loaded) return true
+        return synchronized(this) {
+            if (!loaded) {
+                try {
+                    System.loadLibrary("torahime_ffi")
+                    init()
+                    loaded = true
+                } catch (t: Throwable) {
+                    t.printStackTrace()
+                    loaded = false
+                }
+            }
+            loaded
+        }
+    }
+
+    external fun init(): Boolean
+    external fun setMode(mode: String): Boolean
+    external fun loadMitsume(dir: String): Boolean
+    external fun loadNagamochiGguf(path: String, repackQ8: Boolean): Boolean
+    external fun loadNagamochiSafetensors(dir: String): Boolean
+    external fun getStatusJson(): String
+
+    external fun updateContext(left: String, right: String)
+    external fun appendKana(text: String): String
+    external fun appendRomaji(ch: String): String
+    external fun backspace(): String
+    external fun cycleModifier(): String
+    external fun toggleBoundary(displayIdx: Int): String
+    external fun segmentCandidates(segIdx: Int): String
+    external fun selectCandidate(segIdx: Int, surface: String): String
+    external fun commit(): String
+    external fun commitDirect(text: String): String
+    external fun clearComposing()
+    external fun undoLastCommit(): Boolean
+    external fun clearHistory()
+    external fun setIncognito(incognito: Boolean)
+
+    external fun getLayoutJson(kind: String): String
+    external fun setLayoutJson(kind: String, json: String): Boolean
+    external fun resolve12KeyTouch(x: Float, y: Float): String
+    external fun resolve12KeyFlickDir(keyId: String, dx: Float, dy: Float): Int
+    external fun handle12KeyAction(keyId: String, tx: Float, ty: Float, dx: Float, dy: Float): String
+    external fun getDistortionJson(): String
+    external fun setDistortionJson(json: String): Boolean
+    external fun resetDistortion(): String
+    external fun getDistortionPolygonsJson(gridW: Int, gridH: Int): String
+    external fun decodeGlideJson(pointsJson: String): String
+}

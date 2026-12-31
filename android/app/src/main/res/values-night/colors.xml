@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="th_bg">#1B1C1E</color>
+    <color name="th_key_bg">#2D2E31</color>
+    <color name="th_key_fn_bg">#3B3E45</color>
+    <color name="th_key_accent_bg">#004A77</color>
+    <color name="th_key_accent_fg">#C2E7FF</color>
+    <color name="th_key_fg">#E8EAED</color>
+    <color name="th_key_sub">#9AA0A6</color>
+    <color name="th_divider">#7FCFFF</color>
+    <color name="th_bar_bg">#202124</color>
+    <color name="th_pressed">#4E525B</color>
+    <color name="th_glide_trail">#7FCFFF</color>
+    <color name="th_popup_bg">#35363A</color>
+</resources>

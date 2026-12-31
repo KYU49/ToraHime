@@ -1,0 +1,1 @@
+-keep class jp.torahime.ime.nativebridge.ToraHimeNative { *; }
