@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use torahime_tensor::{
     gemv_with_q8, groupnorm, layernorm, logsumexp, quantize_row_q8_0, relu_sq_inplace,
@@ -615,6 +616,25 @@ impl Rwkv7Model {
         }
     }
 
+    pub fn prefill_tokens_cancellable(
+        &self,
+        tokens: &[u32],
+        state: &mut Rwkv7State,
+        sc: &mut Rwkv7Scratch,
+        want_last_logits: bool,
+        pool: Option<&ThreadPool>,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
+        let len = tokens.len();
+        for (i, &t) in tokens.iter().enumerate() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return false;
+            }
+            self.forward_token_with_scratch(t, state, sc, want_last_logits && i + 1 == len, pool);
+        }
+        true
+    }
+
     pub fn prefill_tokens_with_scratch(
         &self,
         tokens: &[u32],
@@ -623,10 +643,7 @@ impl Rwkv7Model {
         want_last_logits: bool,
         pool: Option<&ThreadPool>,
     ) {
-        let len = tokens.len();
-        for (i, &t) in tokens.iter().enumerate() {
-            self.forward_token_with_scratch(t, state, sc, want_last_logits && i + 1 == len, pool);
-        }
+        let _ = self.prefill_tokens_cancellable(tokens, state, sc, want_last_logits, pool, None);
     }
 
     pub fn prefill_tokens(

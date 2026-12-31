@@ -8,6 +8,8 @@ object ToraHimeNative {
     @Volatile
     private var loaded: Boolean = false
 
+    fun isLoaded(): Boolean = loaded
+
     fun ensureLoaded(): Boolean {
         if (loaded) return true
         return synchronized(this) {
@@ -34,15 +36,24 @@ object ToraHimeNative {
     external fun getStatusJson(): String
 
     external fun updateContext(left: String, right: String)
+    external fun setInputGen(gen: Long)
     external fun appendKana(text: String): String
     external fun appendKanaFast(text: String): String
+    external fun appendKanaOnly(text: String)
     external fun appendRomaji(ch: String): String
     external fun appendRomajiFast(ch: String): String
+    external fun appendRomajiOnly(ch: String)
     external fun backspace(): String
     external fun backspaceFast(): String
+    external fun backspaceOnly()
     external fun cycleModifier(): String
     external fun cycleModifierFast(): String
+    external fun cycleModifierOnly()
+    external fun convertLiveFast(): String
     external fun refineLive(): String
+    external fun refineLiveForGen(gen: Long): String
+    external fun undoComposing(): String
+    external fun reconvertLastCommit(): String
     external fun toggleBoundary(displayIdx: Int): String
     external fun toggleBoundaryReading(readingIdx: Int): String
     external fun moveCursor(delta: Int): String

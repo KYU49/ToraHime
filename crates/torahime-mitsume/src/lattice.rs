@@ -144,7 +144,25 @@ pub fn build_lattice(
                 }
             }
 
-            // Always allow passthrough for single char & katakana for pure kana spans <= 8.
+            if by_surf.is_empty() {
+                if let Some(sym) = crate::symbols::primary_lattice_symbol(&span_buf) {
+                    let idx = edges.len();
+                    edges.push(Edge {
+                        start: start as u16,
+                        end: end as u16,
+                        surface: sym.to_string(),
+                        kinds: KIND_DICT,
+                        mozc_rank: 0,
+                        mozc_cost: 4800,
+                        sudachi_rank: NO_RANK,
+                        sudachi_cost: -1,
+                        is_user: false,
+                    });
+                    by_surf.insert(sym.to_string(), idx);
+                }
+            }
+
+            // Always allow passthrough for single char & contiguous ASCII/digit runs.
             let span_len = end - start;
             if span_len == 1 {
                 let raw: String = reading.chars().skip(start).take(1).collect();
@@ -167,6 +185,52 @@ pub fn build_lattice(
                         kinds: kind,
                         mozc_rank: NO_RANK,
                         mozc_cost: 9000,
+                        sudachi_rank: NO_RANK,
+                        sudachi_cost: -1,
+                        is_user: false,
+                    });
+                }
+            }
+        }
+
+        // Contiguous ASCII digit or alphabetic run edges so mixed inputs like `きょうは100えん` / `にほんごIME` stay intact.
+        let ch0 = chars[start];
+        if ch0.is_ascii_digit() && (start == 0 || !chars[start - 1].is_ascii_digit()) {
+            let mut run_end = start + 1;
+            while run_end < max_end && chars[run_end].is_ascii_digit() {
+                run_end += 1;
+            }
+            if run_end - start >= 2 {
+                let run_surf: String = reading.chars().skip(start).take(run_end - start).collect();
+                if !edges.iter().skip(start_edge_idx).any(|e| e.end as usize == run_end && e.surface == run_surf) {
+                    edges.push(Edge {
+                        start: start as u16,
+                        end: run_end as u16,
+                        surface: run_surf,
+                        kinds: KIND_NUM | KIND_PASS,
+                        mozc_rank: 0,
+                        mozc_cost: 1200,
+                        sudachi_rank: NO_RANK,
+                        sudachi_cost: -1,
+                        is_user: false,
+                    });
+                }
+            }
+        } else if ch0.is_ascii_alphabetic() && (start == 0 || !chars[start - 1].is_ascii_alphabetic()) {
+            let mut run_end = start + 1;
+            while run_end < max_end && chars[run_end].is_ascii_alphabetic() {
+                run_end += 1;
+            }
+            if run_end - start >= 2 {
+                let run_surf: String = reading.chars().skip(start).take(run_end - start).collect();
+                if !edges.iter().skip(start_edge_idx).any(|e| e.end as usize == run_end && e.surface == run_surf) {
+                    edges.push(Edge {
+                        start: start as u16,
+                        end: run_end as u16,
+                        surface: run_surf,
+                        kinds: KIND_LATIN | KIND_PASS,
+                        mozc_rank: 0,
+                        mozc_cost: 1200,
                         sudachi_rank: NO_RANK,
                         sudachi_cost: -1,
                         is_user: false,
@@ -215,8 +279,9 @@ pub fn ensure_merged_span_edges(
             allowed.push(pos);
         }
     }
-    // First pass: for each forbidden boundary p, join the longest/lowest-cost edges ending at p and starting at p
-    // so deleting `|` between e.g. `今日|は` synthesizes `[0..4] = 今日は` (and chains cleanly for multi-merges).
+    // First pass: for each forbidden boundary p, join top-3 left edges ending at p with top-2 right edges
+    // starting at p so multi-morpheme merges like `言っ|た` -> `言った` / `行った` compete even when a rare
+    // dictionary entry like `いった -> 一太` already exists on `[a..b]`.
     let edge_cost = |e: &Edge| -> i32 {
         let mc = if e.mozc_cost >= 0 { e.mozc_cost } else { i32::MAX };
         let sc = if e.sudachi_cost >= 0 { e.sudachi_cost } else { i32::MAX };
@@ -224,34 +289,54 @@ pub fn ensure_merged_span_edges(
     };
     let forbidden_list: Vec<usize> = constraints.forbidden.iter().copied().filter(|&p| p > 0 && p < n).collect();
     for p in forbidden_list {
-        let best_left = edges
+        let mut left_cands: Vec<(usize, String, i32)> = edges
             .iter()
             .filter(|e| e.end as usize == p && (e.start as usize) < p && !constraints.forbidden.contains(&(e.start as usize)))
-            .min_by_key(|e| (edge_cost(e), std::cmp::Reverse(e.end - e.start)))
-            .map(|e| (e.start as usize, e.surface.clone(), edge_cost(e)));
-        let best_right = edges
+            .map(|e| (e.start as usize, e.surface.clone(), edge_cost(e)))
+            .collect();
+        left_cands.sort_by_key(|(s, _, c)| (*c, std::cmp::Reverse(p - *s)));
+        left_cands.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        left_cands.truncate(3);
+
+        let mut right_cands: Vec<(usize, String, i32)> = edges
             .iter()
             .filter(|e| e.start as usize == p && (e.end as usize) > p && !constraints.forbidden.contains(&(e.end as usize)))
-            .min_by_key(|e| (edge_cost(e), std::cmp::Reverse(e.end - e.start)))
-            .map(|e| (e.end as usize, e.surface.clone(), edge_cost(e)));
-        if let (Some((a, ls, lc)), Some((b, rs, rc))) = (best_left, best_right) {
-            let has_pinned_inside = constraints.pinned.range((a + 1)..b).next().is_some();
-            if !has_pinned_inside && !edges.iter().any(|e| e.start as usize == a && e.end as usize == b) {
+            .map(|e| (e.end as usize, e.surface.clone(), edge_cost(e)))
+            .collect();
+        right_cands.sort_by_key(|(en, _, c)| (*c, std::cmp::Reverse(*en - p)));
+        right_cands.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+        right_cands.truncate(2);
+
+        let mut to_add: Vec<Edge> = Vec::new();
+        for (a, ls, lc) in &left_cands {
+            for (b, rs, rc) in &right_cands {
+                let has_pinned_inside = constraints.pinned.range((*a + 1)..*b).next().is_some();
+                if has_pinned_inside {
+                    continue;
+                }
                 let merged_surf = format!("{ls}{rs}");
-                let merged_cost = (lc.saturating_add(rc) / 2).min(4500);
-                edges.push(Edge {
-                    start: a as u16,
-                    end: b as u16,
-                    surface: merged_surf,
-                    kinds: KIND_PASS,
-                    mozc_rank: 0,
-                    mozc_cost: merged_cost,
-                    sudachi_rank: NO_RANK,
-                    sudachi_cost: -1,
-                    is_user: false,
+                let dup = edges.iter().any(|e| {
+                    e.start as usize == *a && e.end as usize == *b && e.surface == merged_surf
+                }) || to_add.iter().any(|e| {
+                    e.start as usize == *a && e.end as usize == *b && e.surface == merged_surf
                 });
+                if !dup {
+                    let merged_cost = (lc.saturating_add(*rc) / 2).min(3800);
+                    to_add.push(Edge {
+                        start: *a as u16,
+                        end: *b as u16,
+                        surface: merged_surf,
+                        kinds: KIND_PASS,
+                        mozc_rank: 0,
+                        mozc_cost: merged_cost,
+                        sudachi_rank: NO_RANK,
+                        sudachi_cost: -1,
+                        is_user: false,
+                    });
+                }
             }
         }
+        edges.extend(to_add);
     }
 
     // Second pass: guarantee at least one fallback edge for every consecutive allowed segment [a, b]

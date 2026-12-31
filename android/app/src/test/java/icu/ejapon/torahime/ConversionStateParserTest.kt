@@ -132,4 +132,71 @@ class ConversionStateParserTest {
         assertEquals(0.18f, p.rotationRad, 1e-4f)
         assertEquals(0.85f, p.flickBoundaries[0], 1e-4f)
     }
+
+    @Test
+    fun assetLayoutsHaveCursorFiveWayBracketsAndEnDownDigits() {
+        val l12 = ConversionStateParser.parseLayout(File("src/main/assets/layouts/default_12key.json").readText())
+        val l12En = ConversionStateParser.parseLayout(File("src/main/assets/layouts/default_12key_en.json").readText())
+
+        for (dirId in listOf("left", "right")) {
+            assertEquals("cursor_up", l12.findKey(dirId)?.flick?.up?.type)
+            assertEquals("cursor_down", l12.findKey(dirId)?.flick?.down?.type)
+            assertEquals("cursor_up", l12En.findKey(dirId)?.flick?.up?.type)
+            assertEquals("cursor_down", l12En.findKey(dirId)?.flick?.down?.type)
+        }
+        assertEquals("（", l12.findKey("ya")?.flick?.left?.value)
+        assertEquals("）", l12.findKey("ya")?.flick?.right?.value)
+
+        val downDigits = l12En.keys.mapNotNull { it.flick?.down?.value }.filter { it.length == 1 && it[0] in '0'..'9' }.toSet()
+        assertEquals(('0'..'9').map { it.toString() }.toSet(), downDigits)
+    }
+
+    @Test
+    fun migratesLegacy12KeyLayoutAndBackfillsAllKeyDistortion() {
+        val legacyLayout = """
+            {
+              "id": "default_12key",
+              "name": "12Key",
+              "kind": "twelve_key",
+              "keys": [
+                {"id":"left","label":"←","rect":{"x":0,"y":0.25,"w":0.2,"h":0.25},"role":"function","tap":{"type":"cursor_left"}},
+                {"id":"right","label":"→","rect":{"x":0.8,"y":0.25,"w":0.2,"h":0.25},"role":"function","tap":{"type":"cursor_right"}},
+                {"id":"ya","label":"や","rect":{"x":0.4,"y":0.5,"w":0.2,"h":0.25},"role":"character","tap":{"type":"text","value":"や"},"flick":{"center":{"type":"text","value":"や"},"left":null,"right":null}}
+              ]
+            }
+        """.trimIndent()
+        val migrated = ConversionStateParser.parseLayout(ConversionStateParser.migrate12KeyLayoutJson(legacyLayout))
+        assertEquals("↑↓", migrated.findKey("left")?.subLabel)
+        assertEquals("cursor_up", migrated.findKey("left")?.flick?.up?.type)
+        assertEquals("cursor_down", migrated.findKey("right")?.flick?.down?.type)
+        assertEquals("（", migrated.findKey("ya")?.flick?.left?.value)
+        assertEquals("）", migrated.findKey("ya")?.flick?.right?.value)
+
+        val legacyDist = """
+            {
+              "layout_id": "default_12key",
+              "adaptive_enabled": true,
+              "learning_rate": 0.08,
+              "per_key": {
+                "ka": {"center_offset":[0.02,0.01],"scale":[1.0,1.0],"rotation_rad":0.15,"voronoi_weight":0.0,"flick_boundaries":[0.78,2.35,-2.35,-0.78],"deadzone_radius":0.045}
+              }
+            }
+        """.trimIndent()
+        val backfilled = org.json.JSONObject(ConversionStateParser.backfillAllKeyDistortionJson(legacyDist))
+        val pk = backfilled.getJSONObject("per_key")
+        assertTrue("modifier should be backfilled", pk.has("modifier"))
+        assertTrue("left should be backfilled", pk.has("left"))
+        assertTrue("enter should be backfilled", pk.has("enter"))
+        assertTrue("globe must stay anchored", !pk.has("globe"))
+    }
+
+    @Test
+    fun parsesCursorUpDownAndSurvivesMalformedJson() {
+        assertEquals("cursor_up", ConversionStateParser.parseKeyAction("""{"type":"cursor_up"}""")?.type)
+        assertEquals("cursor_down", ConversionStateParser.parseKeyAction("""{"type":"cursor_down"}""")?.type)
+        assertEquals("", ConversionStateParser.parseLiveState("{broken").displayText)
+        assertEquals(0, ConversionStateParser.parseCandidates("not-json").size)
+        assertEquals(null, ConversionStateParser.parseKeyAction("{bad"))
+        assertEquals(0, ConversionStateParser.parsePolygons("[bad").size)
+    }
 }

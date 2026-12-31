@@ -171,7 +171,7 @@
     {
       "id": "left",
       "label": "←",
-      "sub_label": null,
+      "sub_label": "↑↓",
       "rect": {
         "x": 0.0,
         "y": 0.25,
@@ -183,7 +183,23 @@
         "type": "cursor_left"
       },
       "long_press": null,
-      "flick": null
+      "flick": {
+        "center": {
+          "type": "cursor_left"
+        },
+        "left": {
+          "type": "cursor_left"
+        },
+        "up": {
+          "type": "cursor_up"
+        },
+        "right": {
+          "type": "cursor_right"
+        },
+        "down": {
+          "type": "cursor_down"
+        }
+      }
     },
     {
       "id": "ta",
@@ -305,7 +321,7 @@
     {
       "id": "right",
       "label": "→",
-      "sub_label": null,
+      "sub_label": "↑↓",
       "rect": {
         "x": 0.8,
         "y": 0.25,
@@ -317,7 +333,23 @@
         "type": "cursor_right"
       },
       "long_press": null,
-      "flick": null
+      "flick": {
+        "center": {
+          "type": "cursor_right"
+        },
+        "left": {
+          "type": "cursor_left"
+        },
+        "up": {
+          "type": "cursor_up"
+        },
+        "right": {
+          "type": "cursor_right"
+        },
+        "down": {
+          "type": "cursor_down"
+        }
+      }
     },
     {
       "id": "symbols",
@@ -408,12 +440,18 @@
           "type": "text",
           "value": "や"
         },
-        "left": null,
+        "left": {
+          "type": "text",
+          "value": "（"
+        },
         "up": {
           "type": "text",
           "value": "ゆ"
         },
-        "right": null,
+        "right": {
+          "type": "text",
+          "value": "）"
+        },
         "down": {
           "type": "text",
           "value": "よ"

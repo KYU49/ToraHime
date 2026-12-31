@@ -11,7 +11,7 @@ use crate::MitsumeError;
 
 const MAGIC: &[u8; 8] = b"MTSMDICT";
 const HEADER_LEN: usize = 64;
-const BLOCK_CACHE_CAP: usize = 64;
+const BLOCK_CACHE_CAP: usize = 192;
 
 enum DictBytes {
     Mapped(Mmap),

@@ -61,11 +61,41 @@ pub fn default_12key_layout() -> KeyboardLayoutSpec {
             }),
         ),
         // Row 1
-        k("left", 0, 1, "←", KeyRole::Function, KeyAction::CursorLeft, None, None),
+        KeySpec {
+            id: "left".to_string(),
+            label: "←".to_string(),
+            sub_label: Some("↑↓".to_string()),
+            rect: KeyRect::new(0.0, rh, cw, rh),
+            role: KeyRole::Function,
+            tap: KeyAction::CursorLeft,
+            long_press: None,
+            flick: Some(FlickMap {
+                center: Some(KeyAction::CursorLeft),
+                left: Some(KeyAction::CursorLeft),
+                up: Some(KeyAction::CursorUp),
+                right: Some(KeyAction::CursorRight),
+                down: Some(KeyAction::CursorDown),
+            }),
+        },
         k("ta", 1, 1, "た", KeyRole::Character, KeyAction::Text("た".into()), None, Some(flick_5("た", "ち", "つ", "て", "と"))),
         k("na", 2, 1, "な", KeyRole::Character, KeyAction::Text("な".into()), None, Some(flick_5("な", "に", "ぬ", "ね", "の"))),
         k("ha", 3, 1, "は", KeyRole::Character, KeyAction::Text("は".into()), None, Some(flick_5("は", "ひ", "ふ", "へ", "ほ"))),
-        k("right", 4, 1, "→", KeyRole::Function, KeyAction::CursorRight, None, None),
+        KeySpec {
+            id: "right".to_string(),
+            label: "→".to_string(),
+            sub_label: Some("↑↓".to_string()),
+            rect: KeyRect::new(4.0 * cw, rh, cw, rh),
+            role: KeyRole::Function,
+            tap: KeyAction::CursorRight,
+            long_press: None,
+            flick: Some(FlickMap {
+                center: Some(KeyAction::CursorRight),
+                left: Some(KeyAction::CursorLeft),
+                up: Some(KeyAction::CursorUp),
+                right: Some(KeyAction::CursorRight),
+                down: Some(KeyAction::CursorDown),
+            }),
+        },
         // Row 2: ☆123 is full 1-cell width (long-press opens Emoji panel!)
         k(
             "symbols",
@@ -84,7 +114,7 @@ pub fn default_12key_layout() -> KeyboardLayoutSpec {
             }),
         ),
         k("ma", 1, 2, "ま", KeyRole::Character, KeyAction::Text("ま".into()), None, Some(flick_5("ま", "み", "む", "め", "も"))),
-        // や: left/right are intentionally empty for user custom bindings!
+        // や: default left/right are （ and ） (still user-customizable in flick slot editor).
         k(
             "ya",
             2,
@@ -95,9 +125,9 @@ pub fn default_12key_layout() -> KeyboardLayoutSpec {
             None,
             Some(FlickMap {
                 center: t("や"),
-                left: None,
+                left: t("（"),
                 up: t("ゆ"),
-                right: None,
+                right: t("）"),
                 down: t("よ"),
             }),
         ),
@@ -378,9 +408,9 @@ pub fn default_12key_en_layout() -> KeyboardLayoutSpec {
     let keys = vec![
         // Row 0
         k("undo", 0, 0, "↶", None, KeyRole::Function, KeyAction::Undo, None, None),
-        k("sym_en", 1, 0, "@#/", Some("_ &"), KeyRole::Character, KeyAction::Text("@".into()), None, Some(fm_opt("@", Some("#"), Some("/"), Some("_"), Some("&")))),
-        k("abc", 2, 0, "ABC", Some("2"), KeyRole::Character, KeyAction::Text("a".into()), None, Some(fm_opt("a", Some("b"), Some("c"), Some("2"), None))),
-        k("def", 3, 0, "DEF", Some("3"), KeyRole::Character, KeyAction::Text("d".into()), None, Some(fm_opt("d", Some("e"), Some("f"), Some("3"), None))),
+        k("sym_en", 1, 0, "@#/", Some("1"), KeyRole::Character, KeyAction::Text("@".into()), None, Some(fm_opt("@", Some("#"), Some("/"), Some("_"), Some("1")))),
+        k("abc", 2, 0, "ABC", Some("2"), KeyRole::Character, KeyAction::Text("a".into()), None, Some(fm_opt("a", Some("b"), Some("c"), None, Some("2")))),
+        k("def", 3, 0, "DEF", Some("3"), KeyRole::Character, KeyAction::Text("d".into()), None, Some(fm_opt("d", Some("e"), Some("f"), None, Some("3")))),
         k(
             "backspace",
             4,
@@ -397,11 +427,41 @@ pub fn default_12key_en_layout() -> KeyboardLayoutSpec {
             }),
         ),
         // Row 1
-        k("left", 0, 1, "←", None, KeyRole::Function, KeyAction::CursorLeft, None, None),
-        k("ghi", 1, 1, "GHI", Some("4"), KeyRole::Character, KeyAction::Text("g".into()), None, Some(fm_opt("g", Some("h"), Some("i"), Some("4"), None))),
-        k("jkl", 2, 1, "JKL", Some("5"), KeyRole::Character, KeyAction::Text("j".into()), None, Some(fm_opt("j", Some("k"), Some("l"), Some("5"), None))),
-        k("mno", 3, 1, "MNO", Some("6"), KeyRole::Character, KeyAction::Text("m".into()), None, Some(fm_opt("m", Some("n"), Some("o"), Some("6"), None))),
-        k("right", 4, 1, "→", None, KeyRole::Function, KeyAction::CursorRight, None, None),
+        KeySpec {
+            id: "left".to_string(),
+            label: "←".to_string(),
+            sub_label: Some("↑↓".to_string()),
+            rect: KeyRect::new(0.0, rh, cw, rh),
+            role: KeyRole::Function,
+            tap: KeyAction::CursorLeft,
+            long_press: None,
+            flick: Some(FlickMap {
+                center: Some(KeyAction::CursorLeft),
+                left: Some(KeyAction::CursorLeft),
+                up: Some(KeyAction::CursorUp),
+                right: Some(KeyAction::CursorRight),
+                down: Some(KeyAction::CursorDown),
+            }),
+        },
+        k("ghi", 1, 1, "GHI", Some("4"), KeyRole::Character, KeyAction::Text("g".into()), None, Some(fm_opt("g", Some("h"), Some("i"), None, Some("4")))),
+        k("jkl", 2, 1, "JKL", Some("5"), KeyRole::Character, KeyAction::Text("j".into()), None, Some(fm_opt("j", Some("k"), Some("l"), None, Some("5")))),
+        k("mno", 3, 1, "MNO", Some("6"), KeyRole::Character, KeyAction::Text("m".into()), None, Some(fm_opt("m", Some("n"), Some("o"), None, Some("6")))),
+        KeySpec {
+            id: "right".to_string(),
+            label: "→".to_string(),
+            sub_label: Some("↑↓".to_string()),
+            rect: KeyRect::new(4.0 * cw, rh, cw, rh),
+            role: KeyRole::Function,
+            tap: KeyAction::CursorRight,
+            long_press: None,
+            flick: Some(FlickMap {
+                center: Some(KeyAction::CursorRight),
+                left: Some(KeyAction::CursorLeft),
+                up: Some(KeyAction::CursorUp),
+                right: Some(KeyAction::CursorRight),
+                down: Some(KeyAction::CursorDown),
+            }),
+        },
         // Row 2
         k(
             "symbols",
@@ -419,7 +479,7 @@ pub fn default_12key_en_layout() -> KeyboardLayoutSpec {
             }),
         ),
         k("pqrs", 1, 2, "PQRS", Some("7"), KeyRole::Character, KeyAction::Text("p".into()), None, Some(fm_opt("p", Some("q"), Some("r"), Some("s"), Some("7")))),
-        k("tuv", 2, 2, "TUV", Some("8"), KeyRole::Character, KeyAction::Text("t".into()), None, Some(fm_opt("t", Some("u"), Some("v"), Some("8"), None))),
+        k("tuv", 2, 2, "TUV", Some("8"), KeyRole::Character, KeyAction::Text("t".into()), None, Some(fm_opt("t", Some("u"), Some("v"), None, Some("8")))),
         k("wxyz", 3, 2, "WXYZ", Some("9"), KeyRole::Character, KeyAction::Text("w".into()), None, Some(fm_opt("w", Some("x"), Some("y"), Some("z"), Some("9")))),
         k("space", 4, 2, "空白", None, KeyRole::Space, KeyAction::Space, None, None),
         // Row 3: あa locked identically at (0.00, 0.75, 0.20, 0.25)
@@ -435,7 +495,7 @@ pub fn default_12key_en_layout() -> KeyboardLayoutSpec {
             None,
         ),
         k("case", 1, 3, "a/A", None, KeyRole::Function, KeyAction::CustomCommand("case_toggle".into()), None, None),
-        k("quote", 2, 3, "'\"", Some(": ; 0"), KeyRole::Character, KeyAction::Text("'".into()), None, Some(fm_opt("'", Some("\""), Some(":"), Some(";"), Some("0")))),
+        k("quote", 2, 3, "'\"", Some("0"), KeyRole::Character, KeyAction::Text("'".into()), None, Some(fm_opt("'", Some("\""), Some(":"), Some(";"), Some("0")))),
         k("punct_en", 3, 3, ".,?!", Some("-"), KeyRole::Character, KeyAction::Text(".".into()), None, Some(fm_opt(".", Some(","), Some("?"), Some("!"), Some("-")))),
         k("enter", 4, 3, "⏎", None, KeyRole::PrimaryAction, KeyAction::Enter, None, None),
     ];

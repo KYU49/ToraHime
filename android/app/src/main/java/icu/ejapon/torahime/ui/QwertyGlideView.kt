@@ -46,6 +46,7 @@ class QwertyGlideView(context: Context) : View(context) {
     private var downPxY = 0f
     private var lastTouchX = 0f
     private var deleteSweepOriginX = 0f
+    private var deleteSweepOriginY = 0f
 
     private data class TrailPt(val x: Float, val y: Float, val tMs: Long)
     private val trail = ArrayList<TrailPt>(64)
@@ -224,7 +225,12 @@ class QwertyGlideView(context: Context) : View(context) {
                     return true
                 }
                 if (deleteSweepDir != null) {
-                    onDeleteSweepMove?.invoke(event.x - deleteSweepOriginX)
+                    val delta = if (deleteSweepDir == DeleteSweepDirection.FORWARD) {
+                        event.y - deleteSweepOriginY
+                    } else {
+                        event.x - deleteSweepOriginX
+                    }
+                    onDeleteSweepMove?.invoke(delta)
                     return true
                 }
                 val dxPx = event.x - downPxX
@@ -236,6 +242,7 @@ class QwertyGlideView(context: Context) : View(context) {
                         deleteSweepDir = DeleteSweepDirection.FORWARD
                         longPressFired = true
                         deleteSweepOriginX = event.x
+                        deleteSweepOriginY = event.y
                         performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                         onDeleteSweepStart?.invoke(DeleteSweepDirection.FORWARD)
                         invalidate()
@@ -245,6 +252,7 @@ class QwertyGlideView(context: Context) : View(context) {
                         deleteSweepDir = DeleteSweepDirection.BACKWARD
                         longPressFired = true
                         deleteSweepOriginX = event.x
+                        deleteSweepOriginY = event.y
                         performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                         onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
                         invalidate()

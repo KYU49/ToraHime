@@ -1,9 +1,10 @@
 use std::panic::catch_unwind;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jfloat, jint, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jfloat, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use torahime_core::{EngineMode, ToraHimeEngine};
 use torahime_layout::{
@@ -13,6 +14,8 @@ use torahime_layout::{
 
 static ENGINE: OnceLock<Mutex<ToraHimeEngine>> = OnceLock::new();
 static LAYOUT_STATE: OnceLock<RwLock<LayoutManager>> = OnceLock::new();
+static LATEST_INPUT_GEN: AtomicI64 = AtomicI64::new(0);
+static REFINE_CANCEL: AtomicBool = AtomicBool::new(false);
 
 fn with_engine<R>(default: R, f: impl FnOnce(&mut ToraHimeEngine) -> R) -> R {
     let lock = ENGINE.get_or_init(|| Mutex::new(ToraHimeEngine::new_fallback()));
@@ -267,12 +270,123 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_cycl
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setInputGen(
+    _env: JNIEnv,
+    _class: JClass,
+    gen: jlong,
+) {
+    LATEST_INPUT_GEN.store(gen, Ordering::Release);
+    REFINE_CANCEL.store(true, Ordering::Release);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendKanaOnly(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) {
+    let t = jstr_in(&mut env, &text);
+    with_engine((), |eng| eng.append_kana(&t));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendRomajiOnly(
+    mut env: JNIEnv,
+    _class: JClass,
+    ch: JString,
+) {
+    let c = jstr_in(&mut env, &ch);
+    with_engine((), |eng| eng.append_romaji(&c));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_backspaceOnly(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    with_engine((), |eng| {
+        eng.backspace();
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_cycleModifierOnly(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    with_engine((), |eng| {
+        eng.apply_modifier_cycle();
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_convertLiveFast(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        serde_json::to_string(&eng.convert_live_fast()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_refineLive(
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
     let out = with_engine("{}".to_string(), |eng| {
         serde_json::to_string(&eng.refine_live_nagamochi()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_refineLiveForGen(
+    mut env: JNIEnv,
+    _class: JClass,
+    gen: jlong,
+) -> jstring {
+    if LATEST_INPUT_GEN.load(Ordering::Acquire) != gen {
+        return jstr_out(&mut env, String::new());
+    }
+    let out = with_engine(String::new(), |eng| {
+        if LATEST_INPUT_GEN.load(Ordering::Acquire) != gen {
+            return String::new();
+        }
+        REFINE_CANCEL.store(false, Ordering::Release);
+        if LATEST_INPUT_GEN.load(Ordering::Acquire) != gen {
+            REFINE_CANCEL.store(true, Ordering::Release);
+            return String::new();
+        }
+        match eng.refine_live_cancellable(Some(&REFINE_CANCEL)) {
+            Some(st) => serde_json::to_string(&st).unwrap_or_default(),
+            None => String::new(),
+        }
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_undoComposing(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine(String::new(), |eng| match eng.undo_composing() {
+        Some(st) => serde_json::to_string(&st).unwrap_or_default(),
+        None => String::new(),
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_reconvertLastCommit(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine(String::new(), |eng| match eng.reconvert_last_commit() {
+        Some(st) => serde_json::to_string(&st).unwrap_or_default(),
+        None => String::new(),
     });
     jstr_out(&mut env, out)
 }

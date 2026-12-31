@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use torahime_tensor::{
     dot_f32, gelu_erf, gemv, layernorm, logsumexp, rmsnorm, rope_neox_inplace, silu_mul_inplace,
@@ -56,7 +57,45 @@ pub struct MitsumeCharLm {
     cache: Option<KvCache>,
 }
 
+struct LmScratch {
+    x: Vec<f32>,
+    norm: Vec<f32>,
+    qkv: Vec<f32>,
+    ctx: Vec<f32>,
+    proj: Vec<f32>,
+    scores: Vec<f32>,
+    up: Vec<f32>,
+    gate: Vec<f32>,
+    out_norm: Vec<f32>,
+}
+
+impl LmScratch {
+    fn new(d: usize, h_cnt: usize, kv_cnt: usize, hd: usize, max_ffn: usize) -> Self {
+        Self {
+            x: vec![0.0f32; d],
+            norm: vec![0.0f32; d],
+            qkv: vec![0.0f32; (h_cnt + 2 * kv_cnt) * hd],
+            ctx: vec![0.0f32; d],
+            proj: vec![0.0f32; d],
+            scores: Vec::with_capacity(128),
+            up: vec![0.0f32; max_ffn],
+            gate: vec![0.0f32; max_ffn],
+            out_norm: vec![0.0f32; d],
+        }
+    }
+}
+
 impl MitsumeCharLm {
+    fn new_scratch(&self) -> LmScratch {
+        let max_ffn = self
+            .blocks
+            .iter()
+            .map(|b| b.fc_up.rows())
+            .max()
+            .unwrap_or(self.d_model);
+        LmScratch::new(self.d_model, self.heads, self.kv_heads, self.head_dim, max_ffn)
+    }
+
     pub fn load(st: &SafetensorsFile, cfg: &CharLmConfig, prefix: &str) -> Result<Self, MitsumeError> {
         let d = cfg.d_model;
         let heads = cfg.heads;
@@ -221,7 +260,15 @@ impl MitsumeCharLm {
     }
 
     /// Ensures the left-context Prefix KV cache holds `[BOS] + tail(context) + [SEP]`.
-    pub fn prefill_prefix(&mut self, vocab: &Vocab, left_context: &str, pool: Option<&ThreadPool>) {
+    /// Reuses any matching token prefix strictly before the trailing `[SEP]` to avoid redundant prefill.
+    /// Returns `false` if cancelled mid-prefill (leaving cache untouched).
+    pub fn prefill_prefix_cancellable(
+        &mut self,
+        vocab: &Vocab,
+        left_context: &str,
+        pool: Option<&ThreadPool>,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
         let chars: Vec<char> = left_context.chars().collect();
         let max_c = self.cfg.max_context;
         let tail = &chars[chars.len().saturating_sub(max_c)..];
@@ -230,20 +277,50 @@ impl MitsumeCharLm {
         ids.extend(tail.iter().map(|&c| vocab.id(c)));
         ids.push(SEP);
 
+        let n_layers = self.blocks.len();
+        let kv_dim = self.kv_heads * self.head_dim;
+        let mut common = 0usize;
+        let mut k_cache = vec![Vec::new(); n_layers];
+        let mut v_cache = vec![Vec::new(); n_layers];
+
         if let Some(ref c) = self.cache {
             if c.prefix_ids == ids {
-                return;
+                return true;
+            }
+            // Reuse tokens matching strictly before the old and new trailing [SEP].
+            let max_common = (c.prefix_ids.len().saturating_sub(1)).min(ids.len().saturating_sub(1));
+            while common < max_common && c.prefix_ids[common] == ids[common] {
+                common += 1;
+            }
+            if common >= 1 {
+                let keep_elems = common * kv_dim;
+                for l in 0..n_layers {
+                    if c.k[l].len() >= keep_elems && c.v[l].len() >= keep_elems {
+                        k_cache[l].extend_from_slice(&c.k[l][..keep_elems]);
+                        v_cache[l].extend_from_slice(&c.v[l][..keep_elems]);
+                    } else {
+                        common = 0;
+                        for kl in &mut k_cache {
+                            kl.clear();
+                        }
+                        for vl in &mut v_cache {
+                            vl.clear();
+                        }
+                        break;
+                    }
+                }
             }
         }
 
-        let n_layers = self.blocks.len();
-        let mut k_cache = vec![Vec::new(); n_layers];
-        let mut v_cache = vec![Vec::new(); n_layers];
+        let mut sc = self.new_scratch();
         let mut last_norm = vec![0.0f32; self.d_model];
-        for (pos, &tok) in ids.iter().enumerate() {
-            let h = self.step_token(tok, pos, &mut k_cache, &mut v_cache, pool);
+        for (pos, &tok) in ids.iter().enumerate().skip(common) {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return false;
+            }
+            self.step_token_into(tok, pos, &mut k_cache, &mut v_cache, &mut sc, pool);
             if pos + 1 == ids.len() {
-                last_norm = h;
+                last_norm.copy_from_slice(&sc.out_norm);
             }
         }
         self.cache = Some(KvCache {
@@ -252,6 +329,12 @@ impl MitsumeCharLm {
             v: v_cache,
             last_norm,
         });
+        true
+    }
+
+    /// Ensures the left-context Prefix KV cache holds `[BOS] + tail(context) + [SEP]`.
+    pub fn prefill_prefix(&mut self, vocab: &Vocab, left_context: &str, pool: Option<&ThreadPool>) {
+        let _ = self.prefill_prefix_cancellable(vocab, left_context, pool, None);
     }
 
     /// Computes exact total log-probability of `surface` given the currently cached left context.
@@ -269,6 +352,7 @@ impl MitsumeCharLm {
         let mut k_work = base.k.clone();
         let mut v_work = base.v.clone();
         let mut prev_h = base.last_norm.clone();
+        let mut sc = self.new_scratch();
         let mut logits = vec![0.0f32; self.emb_rows];
         let mut total_lp = 0.0f32;
         let out_v = self.cfg.vocab_size.min(self.emb_rows);
@@ -279,13 +363,14 @@ impl MitsumeCharLm {
             let lse = logsumexp(&logits[..out_v]);
             let tid = (tok as usize).min(out_v - 1);
             total_lp += logits[tid] - lse;
-            prev_h = self.step_token(tok, p_len + step, &mut k_work, &mut v_work, pool);
+            self.step_token_into(tok, p_len + step, &mut k_work, &mut v_work, &mut sc, pool);
+            prev_h.copy_from_slice(&sc.out_norm);
         }
         total_lp
     }
 
     /// Scores multiple candidate strings sharing left-context KV cache AND common surface character prefixes
-    /// (avoids re-running Transformer blocks & `emb_head` projection on shared prefixes).
+    /// using in-place KV cache backtracking (zero per-node KV clones).
     pub fn score_candidates_trie(
         &mut self,
         vocab: &Vocab,
@@ -293,10 +378,24 @@ impl MitsumeCharLm {
         surfaces: &[&str],
         pool: Option<&ThreadPool>,
     ) -> Vec<f32> {
+        self.score_candidates_trie_cancellable(vocab, left_context, surfaces, pool, None)
+            .unwrap_or_else(|| vec![0.0f32; surfaces.len()])
+    }
+
+    pub fn score_candidates_trie_cancellable(
+        &mut self,
+        vocab: &Vocab,
+        left_context: &str,
+        surfaces: &[&str],
+        pool: Option<&ThreadPool>,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<Vec<f32>> {
         if surfaces.is_empty() {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        self.prefill_prefix(vocab, left_context, pool);
+        if !self.prefill_prefix_cancellable(vocab, left_context, pool, cancel) {
+            return None;
+        }
         let base = self.cache.as_ref().unwrap();
         let p_len = base.prefix_ids.len();
         let mut root = CharTrieNode::default();
@@ -308,22 +407,27 @@ impl MitsumeCharLm {
             cur.leaf_indices.push(idx);
         }
         let mut scores = vec![0.0f32; surfaces.len()];
-        let k_base = base.k.clone();
-        let v_base = base.v.clone();
+        let mut k_work = base.k.clone();
+        let mut v_work = base.v.clone();
         let h_base = base.last_norm.clone();
+        let mut sc = self.new_scratch();
         let mut logits = vec![0.0f32; self.emb_rows];
-        self.walk_char_trie(
+        if !self.walk_char_trie(
             &root,
             p_len,
-            &k_base,
-            &v_base,
+            &mut k_work,
+            &mut v_work,
             &h_base,
             0.0,
+            &mut sc,
             &mut logits,
             &mut scores,
             pool,
-        );
-        scores
+            cancel,
+        ) {
+            return None;
+        }
+        Some(scores)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -331,43 +435,63 @@ impl MitsumeCharLm {
         &self,
         node: &CharTrieNode,
         pos: usize,
-        k_state: &[Vec<f32>],
-        v_state: &[Vec<f32>],
+        k_work: &mut [Vec<f32>],
+        v_work: &mut [Vec<f32>],
         prev_h: &[f32],
         acc_lp: f32,
+        sc: &mut LmScratch,
         logits: &mut [f32],
         out_scores: &mut [f32],
         pool: Option<&ThreadPool>,
-    ) {
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return false;
+        }
         if node.children.is_empty() {
-            return;
+            return true;
         }
         let out_v = self.cfg.vocab_size.min(self.emb_rows);
         gemv(&self.emb_head, prev_h, logits, pool);
         let lse = logsumexp(&logits[..out_v]);
+        let prev_len = k_work.first().map_or(0, Vec::len);
         for (&tok, child) in &node.children {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return false;
+            }
             let tid = (tok as usize).min(out_v - 1);
             let next_lp = acc_lp + (logits[tid] - lse);
             for &idx in &child.leaf_indices {
                 out_scores[idx] = next_lp;
             }
             if !child.children.is_empty() {
-                let mut kw = k_state.to_vec();
-                let mut vw = v_state.to_vec();
-                let next_h = self.step_token(tok, pos, &mut kw, &mut vw, pool);
-                self.walk_char_trie(
+                self.step_token_into(tok, pos, k_work, v_work, sc, pool);
+                let next_h = sc.out_norm.clone();
+                let ok = self.walk_char_trie(
                     child,
                     pos + 1,
-                    &kw,
-                    &vw,
+                    k_work,
+                    v_work,
                     &next_h,
                     next_lp,
+                    sc,
                     logits,
                     out_scores,
                     pool,
+                    cancel,
                 );
+                for kl in k_work.iter_mut() {
+                    kl.truncate(prev_len);
+                }
+                for vl in v_work.iter_mut() {
+                    vl.truncate(prev_len);
+                }
+                if !ok {
+                    return false;
+                }
             }
         }
+        true
     }
 
     /// Computes reverse-context log-probability (for models supporting `rev_bos` right context).
@@ -386,36 +510,41 @@ impl MitsumeCharLm {
         let n_layers = self.blocks.len();
         let mut k_cache = vec![Vec::new(); n_layers];
         let mut v_cache = vec![Vec::new(); n_layers];
+        let mut sc = self.new_scratch();
         let mut pos = 0usize;
-        let mut prev_h = self.step_token(rev_bos, pos, &mut k_cache, &mut v_cache, pool);
+        self.step_token_into(rev_bos, pos, &mut k_cache, &mut v_cache, &mut sc, pool);
+        let mut prev_h = sc.out_norm.clone();
         pos += 1;
         for &rc in rchars.iter().rev() {
-            prev_h = self.step_token(vocab.id(rc), pos, &mut k_cache, &mut v_cache, pool);
+            self.step_token_into(vocab.id(rc), pos, &mut k_cache, &mut v_cache, &mut sc, pool);
+            prev_h.copy_from_slice(&sc.out_norm);
             pos += 1;
         }
         let mut logits = vec![0.0f32; self.emb_rows];
         let out_v = self.cfg.vocab_size.min(self.emb_rows);
         let mut total_lp = 0.0f32;
-        for sc in surface.chars().rev() {
-            let tok = vocab.id(sc);
+        for sc_ch in surface.chars().rev() {
+            let tok = vocab.id(sc_ch);
             gemv(&self.emb_head, &prev_h, &mut logits, pool);
             let lse = logsumexp(&logits[..out_v]);
             let tid = (tok as usize).min(out_v - 1);
             total_lp += logits[tid] - lse;
-            prev_h = self.step_token(tok, pos, &mut k_cache, &mut v_cache, pool);
+            self.step_token_into(tok, pos, &mut k_cache, &mut v_cache, &mut sc, pool);
+            prev_h.copy_from_slice(&sc.out_norm);
             pos += 1;
         }
         total_lp
     }
 
-    fn step_token(
+    fn step_token_into(
         &self,
         tok: u32,
         pos: usize,
         k_cache: &mut [Vec<f32>],
         v_cache: &mut [Vec<f32>],
+        sc: &mut LmScratch,
         pool: Option<&ThreadPool>,
-    ) -> Vec<f32> {
+    ) {
         let d = self.d_model;
         let h_cnt = self.heads;
         let kv_cnt = self.kv_heads;
@@ -425,84 +554,78 @@ impl MitsumeCharLm {
         let scale = 1.0f32 / (hd as f32).sqrt();
 
         let tid = (tok as usize).min(self.emb_rows - 1);
-        let mut x = self.emb_f32[tid * d..(tid + 1) * d].to_vec();
-        let mut norm = vec![0.0f32; d];
-        let mut qkv = vec![0.0f32; (h_cnt + 2 * kv_cnt) * hd];
-        let mut ctx = vec![0.0f32; d];
-        let mut proj = vec![0.0f32; d];
+        sc.x.copy_from_slice(&self.emb_f32[tid * d..(tid + 1) * d]);
 
         for (l, blk) in self.blocks.iter().enumerate() {
-            self.apply_norm(&x, &blk.ln1_w, blk.ln1_b.as_deref(), &mut norm);
-            gemv(&blk.qkv, &norm, &mut qkv, pool);
+            self.apply_norm(&sc.x, &blk.ln1_w, blk.ln1_b.as_deref(), &mut sc.norm);
+            gemv(&blk.qkv, &sc.norm, &mut sc.qkv, pool);
 
             for h in 0..h_cnt {
-                rope_neox_inplace(&mut qkv[h * hd..(h + 1) * hd], pos, 10000.0);
+                rope_neox_inplace(&mut sc.qkv[h * hd..(h + 1) * hd], pos, 10000.0);
             }
             for kh in 0..kv_cnt {
                 let off = d + kh * hd;
-                rope_neox_inplace(&mut qkv[off..off + hd], pos, 10000.0);
+                rope_neox_inplace(&mut sc.qkv[off..off + hd], pos, 10000.0);
             }
-            k_cache[l].extend_from_slice(&qkv[d..d + kv_dim]);
-            v_cache[l].extend_from_slice(&qkv[d + kv_dim..d + 2 * kv_dim]);
+            k_cache[l].extend_from_slice(&sc.qkv[d..d + kv_dim]);
+            v_cache[l].extend_from_slice(&sc.qkv[d + kv_dim..d + 2 * kv_dim]);
             let t_kv = k_cache[l].len() / kv_dim;
 
-            ctx.fill(0.0);
-            let mut scores = vec![0.0f32; t_kv];
+            sc.ctx.fill(0.0);
+            sc.scores.resize(t_kv, 0.0);
             for h in 0..h_cnt {
                 let kh = h / gqa_group;
-                let q = &qkv[h * hd..(h + 1) * hd];
+                let q = &sc.qkv[h * hd..(h + 1) * hd];
                 let mut max_s = f32::NEG_INFINITY;
                 for s in 0..t_kv {
                     let k = &k_cache[l][s * kv_dim + kh * hd..s * kv_dim + (kh + 1) * hd];
                     let v = dot_f32(q, k) * scale;
-                    scores[s] = v;
+                    sc.scores[s] = v;
                     if v > max_s {
                         max_s = v;
                     }
                 }
                 let mut sum = 0.0f32;
-                for v in &mut scores {
+                for v in &mut sc.scores {
                     let e = (*v - max_s).exp();
                     *v = e;
                     sum += e;
                 }
                 let inv = 1.0 / sum;
-                let out_h = &mut ctx[h * hd..(h + 1) * hd];
+                let out_h = &mut sc.ctx[h * hd..(h + 1) * hd];
                 for s in 0..t_kv {
-                    let wt = scores[s] * inv;
+                    let wt = sc.scores[s] * inv;
                     let vvec = &v_cache[l][s * kv_dim + kh * hd..s * kv_dim + (kh + 1) * hd];
                     for c in 0..hd {
                         out_h[c] += wt * vvec[c];
                     }
                 }
             }
-            gemv(&blk.proj, &ctx, &mut proj, pool);
+            gemv(&blk.proj, &sc.ctx, &mut sc.proj, pool);
             for i in 0..d {
-                x[i] += proj[i];
+                sc.x[i] += sc.proj[i];
             }
 
-            self.apply_norm(&x, &blk.ln2_w, blk.ln2_b.as_deref(), &mut norm);
+            self.apply_norm(&sc.x, &blk.ln2_w, blk.ln2_b.as_deref(), &mut sc.norm);
             let f = blk.fc_up.rows();
-            let mut up = vec![0.0f32; f];
-            gemv(&blk.fc_up, &norm, &mut up, pool);
+            let up = &mut sc.up[..f];
+            gemv(&blk.fc_up, &sc.norm, up, pool);
             if let Some(ref fg) = blk.fc_gate {
-                let mut gate = vec![0.0f32; f];
-                gemv(fg, &norm, &mut gate, pool);
-                silu_mul_inplace(&mut gate, &up);
-                gemv(&blk.fc_down, &gate, &mut proj, pool);
+                let gate = &mut sc.gate[..f];
+                gemv(fg, &sc.norm, gate, pool);
+                silu_mul_inplace(gate, up);
+                gemv(&blk.fc_down, gate, &mut sc.proj, pool);
             } else {
-                for v in &mut up {
+                for v in up.iter_mut() {
                     *v = gelu_erf(*v);
                 }
-                gemv(&blk.fc_down, &up, &mut proj, pool);
+                gemv(&blk.fc_down, up, &mut sc.proj, pool);
             }
             for i in 0..d {
-                x[i] += proj[i];
+                sc.x[i] += sc.proj[i];
             }
         }
 
-        let mut out_norm = vec![0.0f32; d];
-        self.apply_norm(&x, &self.norm_w, self.norm_b.as_deref(), &mut out_norm);
-        out_norm
+        self.apply_norm(&sc.x, &self.norm_w, self.norm_b.as_deref(), &mut sc.out_norm);
     }
 }

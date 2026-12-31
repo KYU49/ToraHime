@@ -7,6 +7,7 @@ import android.graphics.drawable.ColorDrawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.ScrollView
@@ -16,8 +17,98 @@ import icu.ejapon.torahime.R
 import icu.ejapon.torahime.model.CandidateItem
 
 /**
- * Floating segment candidate picker displayed above `LiveConversionBarView`.
- * Optionally exposes quick `｜分割` / `結合` boundary actions at the top of the popup.
+ * Pure Kotlin flow-wrap row packer for the multi-column candidate pill grid (JVM-testable).
+ * Returns inclusive/exclusive index ranges (`IntRange`) describing items placed on each row.
+ */
+object CandidateFlowPacker {
+    fun packRows(widths: IntArray, maxWidth: Int, hGap: Int): List<IntRange> {
+        if (widths.isEmpty()) return emptyList()
+        val limit = maxWidth.coerceAtLeast(1)
+        val gap = hGap.coerceAtLeast(0)
+        val rows = ArrayList<IntRange>()
+        var rowStart = 0
+        var rowWidth = 0
+        for (i in widths.indices) {
+            val w = widths[i].coerceAtLeast(0)
+            if (i == rowStart) {
+                rowWidth = w
+            } else if (rowWidth + gap + w <= limit) {
+                rowWidth += gap + w
+            } else {
+                rows.add(rowStart until i)
+                rowStart = i
+                rowWidth = w
+            }
+        }
+        rows.add(rowStart until widths.size)
+        return rows
+    }
+}
+
+private class CandidateWrapLayout(
+    context: Context,
+    private val hGap: Int,
+    private val vGap: Int
+) : ViewGroup(context) {
+
+    private var cachedRows: List<IntRange> = emptyList()
+    private var cachedRowHeights: IntArray = IntArray(0)
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availW = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(1)
+        val count = childCount
+        val widths = IntArray(count)
+        val heights = IntArray(count)
+        val childWSpec = MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST)
+        val childHSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        for (i in 0 until count) {
+            val child = getChildAt(i)
+            child.measure(childWSpec, childHSpec)
+            widths[i] = child.measuredWidth
+            heights[i] = child.measuredHeight
+        }
+        val rows = CandidateFlowPacker.packRows(widths, availW, hGap)
+        val rowHeights = IntArray(rows.size)
+        var totalH = paddingTop + paddingBottom
+        for (r in rows.indices) {
+            var rh = 0
+            for (i in rows[r]) {
+                if (heights[i] > rh) rh = heights[i]
+            }
+            rowHeights[r] = rh
+            totalH += rh
+            if (r > 0) totalH += vGap
+        }
+        cachedRows = rows
+        cachedRowHeights = rowHeights
+        setMeasuredDimension(
+            resolveSize(availW + paddingLeft + paddingRight, widthMeasureSpec),
+            resolveSize(totalH, heightMeasureSpec)
+        )
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        var y = paddingTop
+        for (rowIdx in cachedRows.indices) {
+            val range = cachedRows[rowIdx]
+            val rh = cachedRowHeights[rowIdx]
+            var x = paddingLeft
+            for (i in range) {
+                val child = getChildAt(i)
+                val cw = child.measuredWidth
+                val ch = child.measuredHeight
+                val top = y + (rh - ch) / 2
+                child.layout(x, top, x + cw, top + ch)
+                x += cw + hGap
+            }
+            y += rh + vGap
+        }
+    }
+}
+
+/**
+ * Full-width multi-column flow-wrap candidate pill picker displayed above `LiveConversionBarView`.
+ * Removes internal engine badges (`mitsume`/`hybrid`) so users can scan and tap candidates quickly.
  */
 class CandidatePopupWindow(private val context: Context) {
     private var popup: PopupWindow? = null
@@ -26,6 +117,8 @@ class CandidatePopupWindow(private val context: Context) {
         anchor: View,
         screenX: Int,
         candidates: List<CandidateItem>,
+        reading: String = "",
+        selectedSurface: String? = null,
         canSplit: Boolean = false,
         canMergeRight: Boolean = false,
         onSplit: (() -> Unit)? = null,
@@ -33,27 +126,69 @@ class CandidatePopupWindow(private val context: Context) {
         onSelected: (String) -> Unit
     ) {
         dismiss()
-        if (candidates.isEmpty() && !canSplit && !canMergeRight) return
-        val density = context.resources.displayMetrics.density
-        val container = LinearLayout(context).apply {
+        val shown = candidates.distinctBy { it.text }.take(36)
+        if (shown.isEmpty() && !canSplit && !canMergeRight) return
+
+        val dm = context.resources.displayMetrics
+        val density = dm.density
+        fun dp(v: Float): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm).toInt()
+
+        val fg = ContextCompat.getColor(context, R.color.th_key_fg)
+        val sub = ContextCompat.getColor(context, R.color.th_key_sub)
+        val pillBg = ContextCompat.getColor(context, R.color.th_key_bg)
+        val accentBg = ContextCompat.getColor(context, R.color.th_key_accent_bg)
+        val accentFg = ContextCompat.getColor(context, R.color.th_key_accent_fg)
+
+        val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = RoundedPillDrawable(
                 ContextCompat.getColor(context, R.color.th_popup_bg),
-                12f * density
+                dp(14f).toFloat()
             )
-            elevation = 8f * density
-            val p = (6f * density).toInt()
-            setPadding(p, p, p, p)
+            elevation = dp(8f).toFloat()
+            setPadding(dp(8f), dp(6f), dp(8f), dp(8f))
         }
-        val fg = ContextCompat.getColor(context, R.color.th_key_fg)
-        val sub = ContextCompat.getColor(context, R.color.th_key_sub)
-        val accentBg = ContextCompat.getColor(context, R.color.th_key_accent_bg)
-        val accentFg = ContextCompat.getColor(context, R.color.th_key_accent_fg)
+
+        // Compact header showing reading + candidate count + close button.
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4f), 0, 0, dp(6f))
+        }
+        val titleText = if (reading.isNotEmpty()) {
+            "「$reading」の候補 (${shown.size})"
+        } else {
+            "候補 (${shown.size})"
+        }
+        header.addView(
+            TextView(context).apply {
+                text = titleText
+                textSize = 11.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(sub)
+                maxLines = 1
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        header.addView(
+            TextView(context).apply {
+                text = "✕"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(sub)
+                setPadding(dp(10f), dp(4f), dp(6f), dp(4f))
+                contentDescription = "閉じる"
+                setOnClickListener { dismiss() }
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        )
+        root.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         if ((canSplit && onSplit != null) || (canMergeRight && onMergeRight != null)) {
             val actionRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, 0, 0, (6f * density).toInt())
+                setPadding(0, 0, 0, dp(6f))
             }
             if (canSplit && onSplit != null) {
                 actionRow.addView(TextView(context).apply {
@@ -62,14 +197,14 @@ class CandidatePopupWindow(private val context: Context) {
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     setTextColor(accentFg)
-                    background = RoundedPillDrawable(accentBg, 10f * density)
-                    setPadding((10f * density).toInt(), (6f * density).toInt(), (10f * density).toInt(), (6f * density).toInt())
+                    background = RoundedPillDrawable(accentBg, dp(10f).toFloat())
+                    setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
                     setOnClickListener {
                         dismiss()
                         onSplit()
                     }
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = if (canMergeRight && onMergeRight != null) (4f * density).toInt() else 0
+                    marginEnd = if (canMergeRight && onMergeRight != null) dp(4f) else 0
                 })
             }
             if (canMergeRight && onMergeRight != null) {
@@ -79,69 +214,68 @@ class CandidatePopupWindow(private val context: Context) {
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     setTextColor(accentFg)
-                    background = RoundedPillDrawable(accentBg, 10f * density)
-                    setPadding((10f * density).toInt(), (6f * density).toInt(), (10f * density).toInt(), (6f * density).toInt())
+                    background = RoundedPillDrawable(accentBg, dp(10f).toFloat())
+                    setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
                     setOnClickListener {
                         dismiss()
                         onMergeRight()
                     }
                 }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = if (canSplit && onSplit != null) (4f * density).toInt() else 0
+                    marginStart = if (canSplit && onSplit != null) dp(4f) else 0
                 })
             }
-            container.addView(actionRow)
+            root.addView(actionRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         }
 
-        for (c in candidates.take(12)) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                val ph = (12f * density).toInt()
-                val pv = (8f * density).toInt()
-                setPadding(ph, pv, ph, pv)
+        val wrap = CandidateWrapLayout(context, hGap = dp(6f), vGap = dp(6f))
+        val minW = dp(50f)
+        val minH = dp(38f)
+        val padH = dp(12f)
+        val padV = dp(6f)
+        val pillRadius = dp(10f).toFloat()
+
+        for (c in shown) {
+            val isSelected = selectedSurface != null && c.text == selectedSurface
+            val pill = TextView(context).apply {
+                text = c.text
+                textSize = 16.5f
+                gravity = Gravity.CENTER
+                minimumWidth = minW
+                minimumHeight = minH
+                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (isSelected) accentFg else fg)
+                background = RoundedPillDrawable(if (isSelected) accentBg else pillBg, pillRadius)
+                setPadding(padH, padV, padH, padV)
                 setOnClickListener {
                     dismiss()
                     onSelected(c.text)
                 }
             }
-            val label = TextView(context).apply {
-                text = c.text
-                textSize = 17f
-                setTextColor(fg)
-            }
-            val badge = TextView(context).apply {
-                text = c.source
-                textSize = 10f
-                setTextColor(sub)
-                setPadding((8f * density).toInt(), 0, 0, 0)
-            }
-            row.addView(label, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(badge)
-            container.addView(row)
+            wrap.addView(pill)
         }
 
         val scroll = ScrollView(context).apply {
-            addView(container)
+            isVerticalScrollBarEnabled = true
+            addView(wrap, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        val maxH = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, 240f, context.resources.displayMetrics
-        ).toInt()
-        val widthPx = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, 212f, context.resources.displayMetrics
-        ).toInt()
+        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-        scroll.measure(
-            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.AT_MOST),
+        val marginH = dp(6f)
+        val widthPx = (dm.widthPixels - marginH * 2).coerceAtLeast(dp(240f))
+        val maxH = dp(220f)
+
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST)
         )
-        val h = scroll.measuredHeight.coerceAtMost(maxH)
+        val h = root.measuredHeight.coerceAtMost(maxH)
 
         val loc = IntArray(2)
         anchor.getLocationOnScreen(loc)
-        val x = (screenX - widthPx / 2).coerceAtLeast(8)
+        val x = ((dm.widthPixels - widthPx) / 2).coerceAtLeast(0)
         val y = (loc[1] - h - (4f * density).toInt()).coerceAtLeast(8)
 
-        popup = PopupWindow(scroll, widthPx, h, true).apply {
+        popup = PopupWindow(root, widthPx, h, true).apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             isOutsideTouchable = true
             showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
@@ -149,7 +283,7 @@ class CandidatePopupWindow(private val context: Context) {
     }
 
     fun dismiss() {
-        popup?.dismiss()
+        runCatching { popup?.dismiss() }
         popup = null
     }
 }

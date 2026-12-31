@@ -469,7 +469,13 @@ pub fn span_candidates(edges: &[Edge], phi: Option<&[f32]>, start: usize, end: u
             let s = if let Some(p) = phi {
                 p[i]
             } else {
-                let c = if e.mozc_cost >= 0 { e.mozc_cost } else { 9000 };
+                let c = if e.mozc_cost >= 0 {
+                    e.mozc_cost
+                } else if e.sudachi_cost >= 0 {
+                    e.sudachi_cost + 500
+                } else {
+                    9000
+                };
                 -(c as f32) / 1000.0 + if e.is_user { 4.0 } else { 0.0 }
             };
             best.entry(e.surface.as_str())

@@ -258,7 +258,7 @@ class DistortionCalibratorView(context: Context) : View(context) {
             val cx: Float
             val cy: Float
             val d = getDistortion(k.id)
-            if (poly != null && k.role == KeyRole.CHARACTER) {
+            if (poly != null) {
                 val pcx = poly.centroid.first * w
                 val pcy = poly.centroid.second * h
                 reusablePath.reset()
@@ -300,7 +300,7 @@ class DistortionCalibratorView(context: Context) : View(context) {
                 }
             }
 
-            val rotDeg = if (k.role == KeyRole.CHARACTER) {
+            val rotDeg = if (k.role != KeyRole.GLOBE) {
                 Math.toDegrees((poly?.rotationRad ?: d.rotationRad).toDouble()).toFloat()
             } else 0f
             if (rotDeg != 0f) {

@@ -9,8 +9,10 @@ enum class DeleteSweepDirection {
 
 /**
  * Pure Kotlin range calculator for bidirectional Delete swipe-to-select-range (JVM-testable).
- * Dragging left away from the right-edge Delete key grows selection in BOTH backward and forward modes;
- * dragging right past `stepPx` cancels deletion (returns 0).
+ * - `BACKWARD` mode receives horizontal delta (`x - originX`): dragging left (negative) grows selection;
+ *   dragging right past `stepPx` cancels deletion (returns 0).
+ * - `FORWARD` mode receives vertical delta (`y - originY`): dragging up (negative) grows selection;
+ *   dragging back down past `stepPx` cancels deletion (returns 0).
  */
 object DeleteSweepCalculator {
 

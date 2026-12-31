@@ -23,7 +23,7 @@
     {
       "id": "sym_en",
       "label": "@#/",
-      "sub_label": "_ &",
+      "sub_label": "1",
       "rect": {
         "x": 0.2,
         "y": 0.0,
@@ -55,7 +55,7 @@
         },
         "down": {
           "type": "text",
-          "value": "&"
+          "value": "1"
         }
       }
     },
@@ -88,11 +88,11 @@
           "type": "text",
           "value": "c"
         },
-        "right": {
+        "right": null,
+        "down": {
           "type": "text",
           "value": "2"
-        },
-        "down": null
+        }
       }
     },
     {
@@ -124,11 +124,11 @@
           "type": "text",
           "value": "f"
         },
-        "right": {
+        "right": null,
+        "down": {
           "type": "text",
           "value": "3"
-        },
-        "down": null
+        }
       }
     },
     {
@@ -165,7 +165,7 @@
     {
       "id": "left",
       "label": "←",
-      "sub_label": null,
+      "sub_label": "↑↓",
       "rect": {
         "x": 0.0,
         "y": 0.25,
@@ -177,7 +177,23 @@
         "type": "cursor_left"
       },
       "long_press": null,
-      "flick": null
+      "flick": {
+        "center": {
+          "type": "cursor_left"
+        },
+        "left": {
+          "type": "cursor_left"
+        },
+        "up": {
+          "type": "cursor_up"
+        },
+        "right": {
+          "type": "cursor_right"
+        },
+        "down": {
+          "type": "cursor_down"
+        }
+      }
     },
     {
       "id": "ghi",
@@ -208,11 +224,11 @@
           "type": "text",
           "value": "i"
         },
-        "right": {
+        "right": null,
+        "down": {
           "type": "text",
           "value": "4"
-        },
-        "down": null
+        }
       }
     },
     {
@@ -244,11 +260,11 @@
           "type": "text",
           "value": "l"
         },
-        "right": {
+        "right": null,
+        "down": {
           "type": "text",
           "value": "5"
-        },
-        "down": null
+        }
       }
     },
     {
@@ -280,17 +296,17 @@
           "type": "text",
           "value": "o"
         },
-        "right": {
+        "right": null,
+        "down": {
           "type": "text",
           "value": "6"
-        },
-        "down": null
+        }
       }
     },
     {
       "id": "right",
       "label": "→",
-      "sub_label": null,
+      "sub_label": "↑↓",
       "rect": {
         "x": 0.8,
         "y": 0.25,
@@ -302,7 +318,23 @@
         "type": "cursor_right"
       },
       "long_press": null,
-      "flick": null
+      "flick": {
+        "center": {
+          "type": "cursor_right"
+        },
+        "left": {
+          "type": "cursor_left"
+        },
+        "up": {
+          "type": "cursor_up"
+        },
+        "right": {
+          "type": "cursor_right"
+        },
+        "down": {
+          "type": "cursor_down"
+        }
+      }
     },
     {
       "id": "symbols",
@@ -401,11 +433,11 @@
           "type": "text",
           "value": "v"
         },
-        "right": {
+        "right": null,
+        "down": {
           "type": "text",
           "value": "8"
-        },
-        "down": null
+        }
       }
     },
     {
@@ -505,7 +537,7 @@
     {
       "id": "quote",
       "label": "'\"",
-      "sub_label": ": ; 0",
+      "sub_label": "0",
       "rect": {
         "x": 0.4,
         "y": 0.75,

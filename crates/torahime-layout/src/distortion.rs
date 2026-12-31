@@ -234,7 +234,7 @@ impl DistortionProfile {
 
         let mut measured_anchors: Vec<(f32, f32, [f32; 2], f32)> = Vec::new();
         for key in &layout.keys {
-            if key.role != crate::schema::KeyRole::Character {
+            if !is_warped_keypad_key(key) {
                 continue;
             }
             let Some(list) = by_key.get(&key.id) else {
@@ -351,12 +351,16 @@ impl DistortionProfile {
             measured_anchors.push((key.rect.cx(), key.rect.cy(), [ox, oy], rotation_rad));
         }
 
-        // Smoothly interpolate unmeasured character keys using inverse-distance weighting (IDW).
+        // Smoothly interpolate all unmeasured keys (except anchored `globe`) using inverse-distance weighting (IDW).
+        // Side-rail keys use damped offset/rotation so they warp & tilt naturally without drifting off-screen.
         if !measured_anchors.is_empty() {
             for key in &layout.keys {
-                if key.role != crate::schema::KeyRole::Character || prof.per_key.contains_key(&key.id) {
+                if key.role == crate::schema::KeyRole::Globe || prof.per_key.contains_key(&key.id) {
                     continue;
                 }
+                let is_core = is_warped_keypad_key(key);
+                let offset_damp = if is_core { 1.0f32 } else { 0.55f32 };
+                let rot_damp = if is_core { 1.0f32 } else { 0.65f32 };
                 let (kx, ky) = (key.rect.cx(), key.rect.cy());
                 let (mut wsum, mut ox, mut oy, mut rs, mut rc) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
                 for &(ax, ay, off, rot) in &measured_anchors {
@@ -370,8 +374,12 @@ impl DistortionProfile {
                 }
                 if wsum > 0.0 {
                     let mut d = KeyDistortion::default();
-                    d.center_offset = [(ox / wsum).clamp(-0.075, 0.075), (oy / wsum).clamp(-0.075, 0.075)];
-                    d.rotation_rad = (rs / wsum).atan2(rc / wsum).clamp(-0.55, 0.55);
+                    let raw_ox = (ox / wsum) * offset_damp;
+                    let raw_oy = (oy / wsum) * offset_damp;
+                    let lim_off = if is_core { 0.075 } else { 0.045 };
+                    let lim_rot = if is_core { 0.55 } else { 0.35 };
+                    d.center_offset = [raw_ox.clamp(-lim_off, lim_off), raw_oy.clamp(-lim_off, lim_off)];
+                    d.rotation_rad = ((rs / wsum).atan2(rc / wsum) * rot_damp).clamp(-lim_rot, lim_rot);
                     prof.set_key(&key.id, d);
                 }
             }
@@ -396,6 +404,9 @@ impl DistortionProfile {
         let Some(key) = layout.find_key(key_id) else {
             return;
         };
+        if !is_warped_keypad_key(key) {
+            return;
+        }
         let lr = self.learning_rate.clamp(0.01, 0.25);
         let mut d = self.get_or_default(key_id);
         let target_ox = (touch_x - key.rect.cx()).clamp(-0.08, 0.08);
@@ -414,6 +425,11 @@ impl DistortionProfile {
         }
         self.set_key(key_id, d);
     }
+}
+
+#[inline]
+fn is_warped_keypad_key(key: &crate::schema::KeySpec) -> bool {
+    key.role == crate::schema::KeyRole::Character || key.id == "modifier"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

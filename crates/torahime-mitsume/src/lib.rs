@@ -5,8 +5,10 @@ pub mod dict;
 pub mod inflate;
 pub mod lattice;
 pub mod pruner;
+pub mod symbols;
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use thiserror::Error;
@@ -178,21 +180,61 @@ impl MitsumeEngine {
         constraints: &BoundaryConstraints,
         top_k: usize,
     ) -> MitsumeConversion {
+        self.convert_with_options(
+            reading,
+            left_context,
+            right_context,
+            constraints,
+            top_k,
+            true,
+            config::MAX_CONTEXT,
+            None,
+        )
+        .unwrap_or(MitsumeConversion {
+            reading: reading.to_string(),
+            candidates: Vec::new(),
+            latency_us: 0,
+            used_neural: false,
+        })
+    }
+
+    /// Runs conversion with explicit CharLM toggle, pruner context limit, and optional cancellation flag.
+    #[allow(clippy::too_many_arguments)]
+    pub fn convert_with_options(
+        &mut self,
+        reading: &str,
+        left_context: &str,
+        right_context: &str,
+        constraints: &BoundaryConstraints,
+        top_k: usize,
+        use_lm: bool,
+        max_ctx_chars: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<MitsumeConversion> {
         let start = Instant::now();
         let (mut edges, n) = build_lattice(reading, &self.dict, &self.user_lexicon);
         ensure_merged_span_edges(reading, &mut edges, constraints);
         if n == 0 || edges.is_empty() {
-            return MitsumeConversion {
+            return Some(MitsumeConversion {
                 reading: reading.to_string(),
                 candidates: Vec::new(),
                 latency_us: start.elapsed().as_micros() as u64,
                 used_neural: false,
-            };
+            });
         }
 
         let reading_chars: Vec<char> = reading.chars().collect();
-        let (paths, used_neural) = if let (Some(ref pruner), Some(ref vocab)) = (&self.pruner, &self.vocab) {
-            let po = pruner.score_lattice(vocab, left_context, reading, &edges, Some(&self.pool), &mut self.arena);
+        let (paths, used_neural) = if n <= 200 {
+            if let (Some(ref pruner), Some(ref vocab)) = (&self.pruner, &self.vocab) {
+            let po = pruner.score_lattice_with_ctx_limit(
+                vocab,
+                left_context,
+                reading,
+                &edges,
+                max_ctx_chars,
+                Some(&self.pool),
+                &mut self.arena,
+            );
             let starts: Vec<u16> = edges.iter().map(|e| e.start).collect();
             let ends: Vec<u16> = edges.iter().map(|e| e.end).collect();
             let k = kbest_paths(
@@ -227,7 +269,7 @@ impl MitsumeEngine {
             };
 
             // Finalist CharLM reranking with left context KV cache + prefix-trie sharing + optional right context reverse scoring.
-            if p.len() > 1 {
+            if use_lm && p.len() > 1 {
                 if let Some(ref mut fwd) = self.lm_fwd {
                     let crf_w = fwd.cfg.exact_pruner_weight.or(fwd.cfg.crf_weight).unwrap_or(0.45);
                     let rev_w = fwd.cfg.rev_ctx_weight.unwrap_or(0.4);
@@ -236,7 +278,13 @@ impl MitsumeEngine {
                         .map(|(_, path)| path.iter().map(|&ei| edges[ei].surface.as_str()).collect())
                         .collect();
                     let surf_refs: Vec<&str> = surfs.iter().map(|s| s.as_str()).collect();
-                    let fwd_lps = fwd.score_candidates_trie(vocab, left_context, &surf_refs, Some(&self.pool));
+                    let fwd_lps = fwd.score_candidates_trie_cancellable(
+                        vocab,
+                        left_context,
+                        &surf_refs,
+                        Some(&self.pool),
+                        cancel,
+                    )?;
                     let mut rescored = Vec::with_capacity(p.len());
                     for (((crf_score, path), surf), lp_fwd) in
                         p.drain(..).zip(surfs.iter()).zip(fwd_lps.into_iter())
@@ -257,6 +305,9 @@ impl MitsumeEngine {
                 }
             }
             (p, true)
+            } else {
+                (lexicon_kbest(&edges, n, top_k.max(1), constraints), false)
+            }
         } else {
             (lexicon_kbest(&edges, n, top_k.max(1), constraints), false)
         };
@@ -282,19 +333,103 @@ impl MitsumeEngine {
             })
             .collect();
 
-        MitsumeConversion {
+        Some(MitsumeConversion {
             reading: reading.to_string(),
             candidates,
             latency_us: start.elapsed().as_micros() as u64,
             used_neural,
-        }
+        })
     }
 
     /// Lists ranked alternate candidates for a specific reading span `[start, end)`.
     pub fn candidates_for_span(&self, reading: &str, start: usize, end: usize) -> Vec<(String, f32)> {
         let (edges, _) = build_lattice(reading, &self.dict, &self.user_lexicon);
         let mut cands = span_candidates(&edges, None, start, end);
-        let span_r: String = reading.chars().skip(start).take(end.saturating_sub(start)).collect();
+
+        // Include multi-morpheme combinations (e.g. `言っ+た`, `行っ+た` for `いった`) so merged spans
+        // aren't overshadowed by rare single-edge proper nouns like `一太`.
+        let span_len = end.saturating_sub(start);
+        if span_len >= 2 {
+            let sub_edges: Vec<Edge> = edges
+                .iter()
+                .filter(|e| e.start as usize >= start && e.end as usize <= end && (e.end - e.start) > 0)
+                .map(|e| {
+                    let mut c = e.clone();
+                    c.start -= start as u16;
+                    c.end -= start as u16;
+                    c
+                })
+                .collect();
+            let paths = lexicon_kbest(&sub_edges, span_len, 16, &BoundaryConstraints::default());
+            for (_, path) in paths {
+                if path.len() < 2 {
+                    continue;
+                }
+                let mut surf = String::new();
+                let mut cost_sum = 0.0f32;
+                for &ei in &path {
+                    let e = &sub_edges[ei];
+                    surf.push_str(&e.surface);
+                    let ec = if e.mozc_cost >= 0 {
+                        e.mozc_cost
+                    } else if e.sudachi_cost >= 0 {
+                        e.sudachi_cost + 500
+                    } else {
+                        9000
+                    };
+                    cost_sum += -(ec as f32) / 1000.0;
+                }
+                let score = (cost_sum / path.len() as f32) - 0.08 * (path.len() - 1) as f32;
+                if let Some(pos) = cands.iter().position(|(s, _)| s == &surf) {
+                    if score > cands[pos].1 {
+                        cands[pos].1 = score;
+                    }
+                } else {
+                    cands.push((surf, score));
+                }
+            }
+            cands.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+
+        let span_r: String = reading.chars().skip(start).take(span_len).collect();
+        let sym_list = symbols::lookup_symbol_candidates(&span_r);
+        if !sym_list.is_empty() {
+            if symbols::is_single_symbol_char(&span_r) {
+                cands.retain(|(s, _)| s != &span_r && !sym_list.contains(&s.as_str()));
+                let mut merged = Vec::with_capacity(1 + sym_list.len() + cands.len());
+                merged.push((span_r.clone(), 0.0));
+                for (i, &sym) in sym_list.iter().enumerate() {
+                    if sym != span_r {
+                        merged.push((sym.to_string(), -0.1 - i as f32 * 0.01));
+                    }
+                }
+                merged.extend(cands);
+                cands = merged;
+            } else {
+                let is_bracket = symbols::is_bracket_reading(&span_r);
+                let keep_top: usize = if is_bracket { 3 } else { 4 };
+                let top_anchor = cands
+                    .get(keep_top.saturating_sub(1))
+                    .or_else(|| cands.first())
+                    .map_or(-4.0, |(_, sc)| *sc);
+                let base_score = if is_bracket {
+                    top_anchor - 0.05
+                } else {
+                    top_anchor - 0.15
+                };
+                for (i, &sym) in sym_list.iter().enumerate() {
+                    let target_score = base_score - i as f32 * 0.01;
+                    if let Some(pos) = cands.iter().position(|(s, _)| s == sym) {
+                        if cands[pos].1 < target_score {
+                            cands[pos].1 = target_score;
+                        }
+                    } else {
+                        cands.push((sym.to_string(), target_score));
+                    }
+                }
+                cands.sort_by(|a, b| b.1.total_cmp(&a.1));
+            }
+        }
         if !cands.iter().any(|(s, _)| s == &span_r) {
             cands.push((span_r.clone(), -5.0));
         }
@@ -352,5 +487,54 @@ mod tests {
         eng.user_lexicon.add("とらひめ", "寅姫IME", 100);
         let cands = eng.candidates_for_span("とらひめ", 0, 4);
         assert!(cands.iter().any(|(s, _)| s == "寅姫IME"));
+    }
+
+    #[test]
+    fn test_symbol_and_bracket_candidates_for_span() {
+        let eng = MitsumeEngine::fallback_only();
+
+        let kakko = eng.candidates_for_span("かっこ", 0, 3);
+        let texts: Vec<&str> = kakko.iter().map(|(s, _)| s.as_str()).collect();
+        for expected in ["（）", "()", "「」", "『』", "【】"] {
+            assert!(texts.contains(&expected), "missing {expected} in {texts:?}");
+        }
+
+        let sumi = eng.candidates_for_span("すみつきかっこ", 0, 7);
+        let sumi_texts: Vec<&str> = sumi.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(sumi_texts.contains(&"【】"), "missing 【】 in {sumi_texts:?}");
+
+        let arrow = eng.candidates_for_span("やじるし", 0, 4);
+        let arrow_texts: Vec<&str> = arrow.iter().map(|(s, _)| s.as_str()).collect();
+        for expected in ["→", "←", "↑", "↓"] {
+            assert!(arrow_texts.contains(&expected), "missing {expected} in {arrow_texts:?}");
+        }
+
+        let open_p = eng.candidates_for_span("（", 0, 1);
+        assert_eq!(open_p[0].0, "（");
+        assert!(open_p.iter().any(|(s, _)| s == "「"));
+        assert!(open_p.iter().any(|(s, _)| s == "("));
+
+        let close_p = eng.candidates_for_span("）", 0, 1);
+        assert_eq!(close_p[0].0, "）");
+        assert!(close_p.iter().any(|(s, _)| s == "」"));
+        assert!(close_p.iter().any(|(s, _)| s == ")"));
+    }
+
+    #[test]
+    fn test_multi_morpheme_candidates_for_itta() {
+        let mut eng = MitsumeEngine::fallback_only();
+        eng.user_lexicon.add("いっ", "言っ", 0);
+        eng.user_lexicon.add("いっ", "行っ", 8);
+        eng.user_lexicon.add("た", "た", 0);
+        eng.user_lexicon.add("いった", "一太", 0);
+
+        let cands = eng.candidates_for_span("いった", 0, 3);
+        let texts: Vec<&str> = cands.iter().map(|(s, _)| s.as_str()).collect();
+        assert!(texts.contains(&"言った"), "missing 言った in {texts:?}");
+        assert!(texts.contains(&"行った"), "missing 行った in {texts:?}");
+        // Both should rank near the very top (top 4).
+        let pos_iu = texts.iter().position(|&s| s == "言った").unwrap();
+        let pos_iku = texts.iter().position(|&s| s == "行った").unwrap();
+        assert!(pos_iu < 4 && pos_iku < 4, "expected 言った/行った in top 4: {texts:?}");
     }
 }

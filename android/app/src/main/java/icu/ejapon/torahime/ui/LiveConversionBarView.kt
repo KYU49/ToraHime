@@ -106,10 +106,15 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         undoBtn = TextView(context).apply {
             text = context.getString(R.string.undo_button)
             textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
             visibility = GONE
             gravity = Gravity.CENTER
             setTextColor(ContextCompat.getColor(context, R.color.th_key_fg))
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            background = RoundedPillDrawable(
+                ContextCompat.getColor(context, R.color.th_key_fn_bg),
+                dp(14).toFloat()
+            )
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setOnClickListener { onUndoClicked?.invoke() }
         }
         addView(undoBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply {
@@ -437,7 +442,7 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         sweepText.isEmpty() -> "削除する文字がありません"
         sweepDeleteCount == 0 -> "削除キャンセル（離しても消えません）"
         sweepDir == DeleteSweepDirection.BACKWARD -> "← スワイプで前削除・離すと ${sweepDeleteCount}文字を削除"
-        else -> "← スワイプで後削除・離すとカーソル後 ${sweepDeleteCount}文字を削除"
+        else -> "↑ 上スワイプで後削除・離すとカーソル後 ${sweepDeleteCount}文字を削除"
     }
 
     private fun recomputeLayout(segs: List<LiveSegment>) {

@@ -11,8 +11,15 @@ pub use schema::{
     KeyboardLayoutSpec,
 };
 
-/// Cycles Japanese dakuten / handakuten / small-kana modifier (`゛゜小` key on 12-key).
+/// Cycles Japanese dakuten / handakuten / small-kana modifier (`゛゜小` key on 12-key),
+/// and toggles ASCII letter case (`a` <-> `A`).
 pub fn cycle_kana_modifier(ch: char) -> Option<char> {
+    if ch.is_ascii_lowercase() {
+        return Some(ch.to_ascii_uppercase());
+    }
+    if ch.is_ascii_uppercase() {
+        return Some(ch.to_ascii_lowercase());
+    }
     let table: &[&[char]] = &[
         &['あ', 'ぁ'], &['い', 'ぃ'], &['う', 'ぅ', 'ゔ'], &['え', 'ぇ'], &['お', 'ぉ'],
         &['か', 'が'], &['き', 'ぎ'], &['く', 'ぐ'], &['け', 'げ'], &['こ', 'ご'],
@@ -212,16 +219,27 @@ mod tests {
     #[test]
     fn test_empty_flick_slot_assignment_and_json_roundtrip() {
         let mut l12 = default_12key_layout();
-        let empty = l12.find_key("ya").unwrap().flick.as_ref().unwrap().empty_directions();
-        assert!(empty.contains(&FlickDirection::Left));
-        assert!(empty.contains(&FlickDirection::Right));
+        let ya_fm = l12.find_key("ya").unwrap().flick.as_ref().unwrap();
+        assert_eq!(ya_fm.get(FlickDirection::Left), Some(&KeyAction::Text("（".into())));
+        assert_eq!(ya_fm.get(FlickDirection::Right), Some(&KeyAction::Text("）".into())));
 
-        assert!(l12.assign_flick_slot("ya", FlickDirection::Left, Some(KeyAction::Text("（".into()))));
+        for arrow_id in ["left", "right"] {
+            let fm = l12.find_key(arrow_id).unwrap().flick.as_ref().unwrap();
+            assert_eq!(fm.get(FlickDirection::Up), Some(&KeyAction::CursorUp));
+            assert_eq!(fm.get(FlickDirection::Down), Some(&KeyAction::CursorDown));
+            assert_eq!(fm.get(FlickDirection::Left), Some(&KeyAction::CursorLeft));
+            assert_eq!(fm.get(FlickDirection::Right), Some(&KeyAction::CursorRight));
+        }
+
+        let empty = l12.find_key("wa").unwrap().flick.as_ref().unwrap().empty_directions();
+        assert!(empty.contains(&FlickDirection::Down));
+
+        assert!(l12.assign_flick_slot("wa", FlickDirection::Down, Some(KeyAction::Text("〜".into()))));
         let json = l12.to_json_pretty().unwrap();
         let parsed = KeyboardLayoutSpec::from_json(&json).unwrap();
         assert_eq!(
-            parsed.find_key("ya").unwrap().flick.as_ref().unwrap().get(FlickDirection::Left),
-            Some(&KeyAction::Text("（".into()))
+            parsed.find_key("wa").unwrap().flick.as_ref().unwrap().get(FlickDirection::Down),
+            Some(&KeyAction::Text("〜".into()))
         );
     }
 
@@ -310,11 +328,42 @@ mod tests {
         assert!((fitted.rotation_rad - rot).abs() < 0.05, "rot={}", fitted.rotation_rad);
         // Locked globe key must stay unshifted.
         assert_eq!(prof.per_key.get("globe"), None);
-        // Unmeasured char key receives IDW interpolated offset/rotation.
+        // Unmeasured char key, modifier, and side-rail keys receive IDW interpolated offset/rotation.
         let sa = prof.get_or_default("sa");
         assert!(sa.center_offset[0] > 0.01 && sa.rotation_rad > 0.1);
+        assert!(prof.per_key.contains_key("modifier"), "modifier should receive IDW distortion");
+        assert!(prof.per_key.contains_key("backspace"), "backspace should receive IDW distortion");
+        assert!(prof.per_key.contains_key("left"), "left should receive IDW distortion");
         // Convex hull polygons produced cleanly.
         let polys = prof.compute_key_polygons(&l12, 30, 20);
         assert!(polys.iter().all(|p| p.vertices.len() >= 3));
+    }
+
+    #[test]
+    fn test_en_12key_all_digits_on_down_swipe() {
+        let l12_en = default_12key_en_layout();
+        let expected = [
+            ("sym_en", "1"),
+            ("abc", "2"),
+            ("def", "3"),
+            ("ghi", "4"),
+            ("jkl", "5"),
+            ("mno", "6"),
+            ("pqrs", "7"),
+            ("tuv", "8"),
+            ("wxyz", "9"),
+            ("quote", "0"),
+        ];
+        for (key_id, digit) in expected {
+            let key = l12_en.find_key(key_id).unwrap();
+            let fm = key.flick.as_ref().unwrap();
+            assert_eq!(
+                fm.get(FlickDirection::Down),
+                Some(&KeyAction::Text(digit.into())),
+                "expected digit {digit} on down-swipe of {key_id}"
+            );
+        }
+        assert_eq!(cycle_kana_modifier('a'), Some('A'));
+        assert_eq!(cycle_kana_modifier('Z'), Some('z'));
     }
 }

@@ -30,6 +30,8 @@ pub enum KeyAction {
     Undo,
     CursorLeft,
     CursorRight,
+    CursorUp,
+    CursorDown,
     Shift,
     ModifierCycle, // ゛゜小
     GlobeSwitch,

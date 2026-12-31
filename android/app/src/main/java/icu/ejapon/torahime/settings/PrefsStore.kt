@@ -3,10 +3,31 @@ package icu.ejapon.torahime.settings
 import android.content.Context
 import icu.ejapon.torahime.clipboard.ClipboardLimitMode
 import icu.ejapon.torahime.clipboard.ClipboardPolicy
+import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.EngineMode
 
 class PrefsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("torahime_prefs", Context.MODE_PRIVATE)
+
+    init {
+        val ver = prefs.getInt(KEY_MIGRATION_VER, 0)
+        if (ver < CURRENT_MIGRATION_VER) {
+            val editor = prefs.edit()
+            prefs.getString(KEY_LAYOUT_12KEY, null)?.let { existing ->
+                val migrated = ConversionStateParser.migrate12KeyLayoutJson(existing)
+                if (migrated != existing) {
+                    editor.putString(KEY_LAYOUT_12KEY, migrated)
+                }
+            }
+            prefs.getString(KEY_DISTORTION, null)?.let { existingDist ->
+                val backfilled = ConversionStateParser.backfillAllKeyDistortionJson(existingDist)
+                if (backfilled != existingDist) {
+                    editor.putString(KEY_DISTORTION, backfilled)
+                }
+            }
+            editor.putInt(KEY_MIGRATION_VER, CURRENT_MIGRATION_VER).apply()
+        }
+    }
 
     var engineMode: EngineMode
         get() = EngineMode.fromWire(prefs.getString(KEY_MODE, EngineMode.HYBRID.wireName) ?: "hybrid")
@@ -82,6 +103,8 @@ class PrefsStore(private val context: Context) {
     }
 
     companion object {
+        private const val CURRENT_MIGRATION_VER = 1
+        private const val KEY_MIGRATION_VER = "prefs_migration_ver"
         private const val KEY_MODE = "engine_mode"
         private const val KEY_QWERTY_PRESET = "qwerty_preset"
         private const val KEY_LAYOUT_12KEY = "layout_12key_json"

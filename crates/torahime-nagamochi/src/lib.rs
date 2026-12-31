@@ -5,6 +5,7 @@ pub mod wkv7;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use thiserror::Error;
@@ -163,12 +164,14 @@ impl NagamochiEngine {
 
     /// Prepares `self.prompt_state` and `self.cached_first_logits` for the given prompt,
     /// reusing the cached prefix state whenever the new prompt extends the previously cached prompt!
-    fn prepare_prompt(
+    /// Returns `None` if cancelled before completion (leaving cache untouched).
+    fn prepare_prompt_cancellable(
         &mut self,
         katakana_reading: &str,
         left_context: &str,
         right_context: &str,
-    ) -> bool {
+        cancel: Option<&AtomicBool>,
+    ) -> Option<bool> {
         let prompt_ids = self.tokenizer.build_prompt(
             self.reference_text.as_deref(),
             left_context,
@@ -187,10 +190,10 @@ impl NagamochiEngine {
         let same_base = self.cached_base_gen == self.cache_gen && self.cached_rag_key == rag_key;
         if same_base && self.cached_prompt_ids == prompt_ids && !prompt_ids.is_empty() {
             self.prompt_state.copy_from(&self.cached_prompt_state);
-            return used_rag;
+            return Some(used_rag);
         }
 
-        if same_base
+        let completed = if same_base
             && !self.cached_prompt_ids.is_empty()
             && prompt_ids.len() > self.cached_prompt_ids.len()
             && prompt_ids.starts_with(&self.cached_prompt_ids)
@@ -198,24 +201,29 @@ impl NagamochiEngine {
             // Fast path: live typing appended tokens to the prompt! Reuse cached RWKV-7 state directly.
             let start = self.cached_prompt_ids.len();
             self.prompt_state.copy_from(&self.cached_prompt_state);
-            self.model.prefill_tokens_with_scratch(
+            self.model.prefill_tokens_cancellable(
                 &prompt_ids[start..],
                 &mut self.prompt_state,
                 &mut self.scratch,
                 true,
                 Some(&self.pool),
-            );
+                cancel,
+            )
         } else {
             if !used_rag {
                 self.prompt_state.copy_from(&self.history.main_state);
             }
-            self.model.prefill_tokens_with_scratch(
+            self.model.prefill_tokens_cancellable(
                 &prompt_ids,
                 &mut self.prompt_state,
                 &mut self.scratch,
                 true,
                 Some(&self.pool),
-            );
+                cancel,
+            )
+        };
+        if !completed {
+            return None;
         }
 
         self.cached_base_gen = self.cache_gen;
@@ -223,7 +231,18 @@ impl NagamochiEngine {
         self.cached_prompt_ids = prompt_ids;
         self.cached_prompt_state.copy_from(&self.prompt_state);
         self.cached_first_logits.copy_from_slice(&self.scratch.logits);
-        used_rag
+        Some(used_rag)
+    }
+
+    #[allow(dead_code)]
+    fn prepare_prompt(
+        &mut self,
+        katakana_reading: &str,
+        left_context: &str,
+        right_context: &str,
+    ) -> bool {
+        self.prepare_prompt_cancellable(katakana_reading, left_context, right_context, None)
+            .unwrap_or(false)
     }
 
     /// Rescores a batch of candidate strings against left+right context and persistent/correction history
@@ -236,10 +255,29 @@ impl NagamochiEngine {
         right_context: &str,
         candidates: &[&str],
     ) -> (Vec<f32>, bool) {
+        self.rescore_candidates_cancellable(
+            katakana_reading,
+            left_context,
+            right_context,
+            candidates,
+            None,
+        )
+        .unwrap_or_else(|| (vec![0.0; candidates.len()], false))
+    }
+
+    pub fn rescore_candidates_cancellable(
+        &mut self,
+        katakana_reading: &str,
+        left_context: &str,
+        right_context: &str,
+        candidates: &[&str],
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Vec<f32>, bool)> {
         if candidates.is_empty() {
-            return (Vec::new(), false);
+            return Some((Vec::new(), false));
         }
-        let used_rag = self.prepare_prompt(katakana_reading, left_context, right_context);
+        let used_rag =
+            self.prepare_prompt_cancellable(katakana_reading, left_context, right_context, cancel)?;
 
         let mut root = TrieNode::default();
         for (idx, &cand) in candidates.iter().enumerate() {
@@ -255,17 +293,20 @@ impl NagamochiEngine {
         let mut scores = vec![0.0f32; candidates.len()];
         let first_logits = self.cached_first_logits.clone();
         let base_state = self.prompt_state.clone();
-        score_trie_node(
+        if !score_trie_node(
             &self.model,
             &root,
-            &base_state,
-            &first_logits,
+            base_state,
+            first_logits,
             0.0,
             &mut scores,
             &mut self.scratch,
             Some(&self.pool),
-        );
-        (scores, used_rag)
+            cancel,
+        ) {
+            return None;
+        }
+        Some((scores, used_rag))
     }
 
     /// Pure Nagamochi greedy conversion using left+right context and persistent/correction history.
@@ -277,8 +318,34 @@ impl NagamochiEngine {
         max_new_tokens: usize,
         budget_ms: u64,
     ) -> NagamochiGeneration {
+        self.generate_cancellable(
+            katakana_reading,
+            left_context,
+            right_context,
+            max_new_tokens,
+            budget_ms,
+            None,
+        )
+        .unwrap_or(NagamochiGeneration {
+            text: String::new(),
+            score: 0.0,
+            used_correction_rag: false,
+            latency_us: 0,
+        })
+    }
+
+    pub fn generate_cancellable(
+        &mut self,
+        katakana_reading: &str,
+        left_context: &str,
+        right_context: &str,
+        max_new_tokens: usize,
+        budget_ms: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<NagamochiGeneration> {
         let start = Instant::now();
-        let used_rag = self.prepare_prompt(katakana_reading, left_context, right_context);
+        let used_rag =
+            self.prepare_prompt_cancellable(katakana_reading, left_context, right_context, cancel)?;
         self.scratch.logits.copy_from_slice(&self.cached_first_logits);
 
         // Measure decode budget separately from prefill so a long prompt never aborts at 0 tokens.
@@ -286,6 +353,9 @@ impl NagamochiEngine {
         let mut out_ids = Vec::with_capacity(max_new_tokens);
         let mut total_score = 0.0f32;
         for step in 0..max_new_tokens {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return None;
+            }
             if step > 0 && budget_ms > 0 && decode_start.elapsed().as_millis() as u64 >= budget_ms {
                 break;
             }
@@ -310,12 +380,12 @@ impl NagamochiEngine {
             );
         }
 
-        NagamochiGeneration {
+        Some(NagamochiGeneration {
             text: self.tokenizer.decode(&out_ids),
             score: total_score,
             used_correction_rag: used_rag,
             latency_us: start.elapsed().as_micros() as u64,
-        }
+        })
     }
 }
 
@@ -325,42 +395,92 @@ struct TrieNode {
     leaf_indices: Vec<usize>,
 }
 
+/// Scores a candidate Trie while eliminating per-token `Rwkv7State` (~2.4 MB) clones:
+/// single-child chains advance `state` strictly in place, and multi-child forks move `state`
+/// into the final child (cloning at most `candidates.len() - 1` times total instead of per token).
 #[allow(clippy::too_many_arguments)]
 fn score_trie_node(
     model: &Rwkv7Model,
-    node: &TrieNode,
-    state: &Rwkv7State,
-    logits: &[f32],
-    acc_lp: f32,
+    mut node: &TrieNode,
+    mut state: Rwkv7State,
+    mut logits: Vec<f32>,
+    mut acc_lp: f32,
     out_scores: &mut [f32],
     scratch: &mut Rwkv7Scratch,
     pool: Option<&ThreadPool>,
-) {
-    if node.children.is_empty() {
-        return;
-    }
-    let lse = logsumexp(logits);
-    let v_len = logits.len();
-    for (&tok, child) in &node.children {
-        let tid = (tok as usize).min(v_len - 1);
-        let next_lp = acc_lp + (logits[tid] - lse);
-        for &idx in &child.leaf_indices {
-            out_scores[idx] = next_lp;
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return false;
         }
-        if !child.children.is_empty() {
-            let mut branch_state = state.clone();
-            model.forward_token_with_scratch(tok, &mut branch_state, scratch, true, pool);
-            let child_logits = scratch.logits.clone();
-            score_trie_node(
-                model,
-                child,
-                &branch_state,
-                &child_logits,
-                next_lp,
-                out_scores,
-                scratch,
-                pool,
-            );
+        if node.children.is_empty() {
+            return true;
+        }
+        let lse = logsumexp(&logits);
+        let v_len = logits.len();
+
+        if node.children.len() == 1 {
+            let (&tok, child) = node.children.iter().next().unwrap();
+            let tid = (tok as usize).min(v_len - 1);
+            let next_lp = acc_lp + (logits[tid] - lse);
+            for &idx in &child.leaf_indices {
+                out_scores[idx] = next_lp;
+            }
+            if child.children.is_empty() {
+                return true;
+            }
+            model.forward_token_with_scratch(tok, &mut state, scratch, true, pool);
+            logits.copy_from_slice(&scratch.logits);
+            node = child;
+            acc_lp = next_lp;
+            continue;
+        }
+
+        // Branch point (at most `candidates.len() - 1` times across the entire Trie).
+        let mut active_children: Vec<(u32, &TrieNode, f32)> = Vec::with_capacity(node.children.len());
+        for (&tok, child) in &node.children {
+            let tid = (tok as usize).min(v_len - 1);
+            let next_lp = acc_lp + (logits[tid] - lse);
+            for &idx in &child.leaf_indices {
+                out_scores[idx] = next_lp;
+            }
+            if !child.children.is_empty() {
+                active_children.push((tok, child, next_lp));
+            }
+        }
+        if active_children.is_empty() {
+            return true;
+        }
+        let last_idx = active_children.len() - 1;
+        for (ci, &(tok, child, next_lp)) in active_children.iter().enumerate() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return false;
+            }
+            if ci < last_idx {
+                let mut branch_state = state.clone();
+                model.forward_token_with_scratch(tok, &mut branch_state, scratch, true, pool);
+                let child_logits = scratch.logits.clone();
+                if !score_trie_node(
+                    model,
+                    child,
+                    branch_state,
+                    child_logits,
+                    next_lp,
+                    out_scores,
+                    scratch,
+                    pool,
+                    cancel,
+                ) {
+                    return false;
+                }
+            } else {
+                // Move ownership into the final active child without cloning `state` or `logits`.
+                model.forward_token_with_scratch(tok, &mut state, scratch, true, pool);
+                logits.copy_from_slice(&scratch.logits);
+                node = child;
+                acc_lp = next_lp;
+            }
         }
     }
 }

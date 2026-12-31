@@ -7,7 +7,7 @@ use torahime_tensor::{
 use crate::config::{
     PrunerConfig, Vocab, BOS, EOS, MAX_CONTEXT, MAX_SURFACE_CHARS, MAX_TOKENS, PAD, SEP,
 };
-use crate::crf::{compute_coverage, marginals_with_temp, EdgeStackPlan, REL_OVERLAP};
+use crate::crf::{marginals_with_temp, EdgeStackPlan, REL_OVERLAP};
 use crate::lattice::Edge;
 use crate::MitsumeError;
 
@@ -452,6 +452,20 @@ impl MitsumePruner {
         pool: Option<&ThreadPool>,
         arena: &mut ScratchArena,
     ) -> PrunerOutput {
+        self.score_lattice_with_ctx_limit(vocab, left_context, reading, edges, MAX_CONTEXT, pool, arena)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn score_lattice_with_ctx_limit(
+        &self,
+        vocab: &Vocab,
+        left_context: &str,
+        reading: &str,
+        edges: &[Edge],
+        max_ctx_chars: usize,
+        pool: Option<&ThreadPool>,
+        arena: &mut ScratchArena,
+    ) -> PrunerOutput {
         arena.reset();
         let d = self.cfg.d_model;
         let rank = self.cfg.rank;
@@ -468,7 +482,9 @@ impl MitsumePruner {
 
         // Tokenize [BOS] + tail(left_context) + [SEP] + reading + [EOS]
         let ctx_chars: Vec<char> = left_context.chars().collect();
-        let room = MAX_CONTEXT.min(MAX_TOKENS.min(self.cfg.max_tokens).saturating_sub(n + 3));
+        let room = max_ctx_chars
+            .min(MAX_CONTEXT)
+            .min(MAX_TOKENS.min(self.cfg.max_tokens).saturating_sub(n + 3));
         let ctx_slice = &ctx_chars[ctx_chars.len().saturating_sub(room)..];
         let sep = 1 + ctx_slice.len();
         let t_len = sep + n + 2;
@@ -662,26 +678,23 @@ impl MitsumePruner {
                 let ibos = self.cfg.inter_bos.as_deref().unwrap_or(&self.cfg.bos);
                 let ieos = self.cfg.inter_eos.as_deref().unwrap_or(&self.cfg.eos);
                 inter_marginals = marginals_with_temp(&iphi, &il, &ir, rank, ibos, ieos, &starts, &ends, n, 1.0);
-                let cov = compute_coverage(&inter_marginals, &starts, &ends, n);
-
-                // Linearity identity: W_cond @ (sum_e cov[p, e] * ef[e]) + (sum_e cov[p, e]) * b_cond
                 let mut agg = vec![0.0f32; n * d];
                 let mut csum = vec![0.0f32; n];
-                for pos in 0..n {
-                    let row = &cov[pos * e_count..(pos + 1) * e_count];
-                    let adst = &mut agg[pos * d..(pos + 1) * d];
-                    let mut cs = 0.0f32;
-                    for e in 0..e_count {
-                        let m = row[e];
-                        if m > 0.0 {
-                            cs += m;
-                            let ef = &edge_feat[e * d..(e + 1) * d];
-                            for c in 0..d {
-                                adst[c] += m * ef[c];
-                            }
+                for e in 0..e_count {
+                    let m = inter_marginals[e];
+                    if m <= 1e-6 {
+                        continue;
+                    }
+                    let s = starts[e] as usize;
+                    let en = (ends[e] as usize).min(n);
+                    let ef = &edge_feat[e * d..(e + 1) * d];
+                    for pos in s..en {
+                        csum[pos] += m;
+                        let adst = &mut agg[pos * d..(pos + 1) * d];
+                        for c in 0..d {
+                            adst[c] += m * ef[c];
                         }
                     }
-                    csum[pos] = cs;
                 }
                 let mut proj = vec![0.0f32; n * d];
                 linear_pw_batch(&agg, n, &cp.w, None, &mut proj, pool);
@@ -1015,6 +1028,7 @@ fn span_plus_feat(
         }
     }
     let e_count = starts.len();
+    let mut tmp = vec![0.0f32; d];
     for e in 0..e_count {
         let lo = starts[e] as usize;
         let hi = (ends[e] as usize).min(n);
@@ -1029,7 +1043,7 @@ fn span_plus_feat(
             dst[c] = p_first[c] + p_last[c] + b + ef[c] + (psum[hi * d + c] - psum[lo * d + c]) * inv_len;
         }
         if let Some(norm) = ln {
-            let tmp = dst.to_vec();
+            tmp.copy_from_slice(dst);
             layernorm(&tmp, &norm.w, Some(&norm.b), 1e-5, dst);
         }
     }

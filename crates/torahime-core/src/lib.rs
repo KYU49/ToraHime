@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use rustc_hash::FxHashMap;
@@ -13,6 +14,8 @@ use torahime_mitsume::{
     ensure_merged_span_edges, hira_to_kata, BoundaryConstraints, MitsumeEngine, MitsumeError,
 };
 use torahime_nagamochi::{NagamochiEngine, NagamochiError};
+
+const MAX_COMPOSING_UNDO: usize = 32;
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -93,6 +96,30 @@ pub struct LockedSegment {
     pub user_locked: bool,
 }
 
+#[derive(Debug, Clone)]
+struct ComposingSnapshot {
+    reading: String,
+    raw_romaji: String,
+    cursor_pos: usize,
+    constraints: BoundaryConstraints,
+    display_pinned: BTreeSet<usize>,
+    display_forbidden: BTreeSet<usize>,
+    overrides: FxHashMap<(usize, usize), String>,
+    locked_prefix: Vec<LockedSegment>,
+    human_boundary_positions: BTreeSet<usize>,
+    has_explicit_correction: bool,
+    english_suggestion: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct LastCommitSnapshot {
+    #[allow(dead_code)]
+    committed_text: String,
+    prev_left_context: String,
+    composing: ComposingSnapshot,
+    undo_stack: Vec<ComposingSnapshot>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CandidateItem {
     pub text: String,
@@ -124,7 +151,7 @@ pub struct LiveConversionState {
 
 /// Unified ToraHime IME Engine orchestrating Mitsume, Nagamochi (RWKV-7),
 /// bidirectional context, `|` boundary editing, in-composing cursor editing,
-/// stable prefix auto-freeze, and adaptive layouts/glide.
+/// stable prefix auto-freeze, undo/reconversion, and adaptive layouts/glide.
 pub struct ToraHimeEngine {
     pub mode: EngineMode,
     pub hybrid_cfg: HybridConfig,
@@ -143,6 +170,8 @@ pub struct ToraHimeEngine {
     pub locked_prefix: Vec<LockedSegment>,
     prev_active_segments: Vec<(usize, usize, String)>,
     human_boundary_positions: BTreeSet<usize>,
+    composing_undo_stack: Vec<ComposingSnapshot>,
+    last_commit_snapshot: Option<LastCommitSnapshot>,
     pub has_explicit_correction: bool,
     pub english_suggestion: Option<String>,
     pub last_state: LiveConversionState,
@@ -174,6 +203,8 @@ impl ToraHimeEngine {
             locked_prefix: Vec::new(),
             prev_active_segments: Vec::new(),
             human_boundary_positions: BTreeSet::new(),
+            composing_undo_stack: Vec::new(),
+            last_commit_snapshot: None,
             has_explicit_correction: false,
             english_suggestion: None,
             last_state: LiveConversionState {
@@ -303,6 +334,46 @@ impl ToraHimeEngine {
         self.overrides = next_ov;
     }
 
+    fn capture_composing_snapshot(&self) -> ComposingSnapshot {
+        ComposingSnapshot {
+            reading: self.reading.clone(),
+            raw_romaji: self.raw_romaji.clone(),
+            cursor_pos: self.cursor_pos,
+            constraints: self.constraints.clone(),
+            display_pinned: self.display_pinned.clone(),
+            display_forbidden: self.display_forbidden.clone(),
+            overrides: self.overrides.clone(),
+            locked_prefix: self.locked_prefix.clone(),
+            human_boundary_positions: self.human_boundary_positions.clone(),
+            has_explicit_correction: self.has_explicit_correction,
+            english_suggestion: self.english_suggestion.clone(),
+        }
+    }
+
+    fn push_undo_snapshot(&mut self) {
+        self.last_commit_snapshot = None;
+        let snap = self.capture_composing_snapshot();
+        if self.composing_undo_stack.len() >= MAX_COMPOSING_UNDO {
+            self.composing_undo_stack.remove(0);
+        }
+        self.composing_undo_stack.push(snap);
+    }
+
+    fn restore_composing_snapshot(&mut self, snap: ComposingSnapshot) {
+        self.reading = snap.reading;
+        self.raw_romaji = snap.raw_romaji;
+        self.cursor_pos = snap.cursor_pos;
+        self.constraints = snap.constraints;
+        self.display_pinned = snap.display_pinned;
+        self.display_forbidden = snap.display_forbidden;
+        self.overrides = snap.overrides;
+        self.locked_prefix = snap.locked_prefix;
+        self.human_boundary_positions = snap.human_boundary_positions;
+        self.has_explicit_correction = snap.has_explicit_correction;
+        self.english_suggestion = snap.english_suggestion;
+        self.prev_active_segments.clear();
+    }
+
     pub fn set_reading(&mut self, reading: &str) {
         self.reading = reading.to_string();
         self.cursor_pos = self.reading.chars().count();
@@ -314,11 +385,16 @@ impl ToraHimeEngine {
         self.locked_prefix.clear();
         self.prev_active_segments.clear();
         self.human_boundary_positions.clear();
+        self.composing_undo_stack.clear();
+        self.last_commit_snapshot = None;
         self.has_explicit_correction = false;
         self.english_suggestion = None;
     }
 
     pub fn append_kana(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.push_undo_snapshot();
+        }
         let r_len = self.reading.chars().count();
         self.cursor_pos = self.cursor_pos.min(r_len);
         if self.cursor_pos >= r_len {
@@ -339,6 +415,9 @@ impl ToraHimeEngine {
     }
 
     pub fn append_romaji(&mut self, ch: &str) {
+        if !ch.is_empty() {
+            self.push_undo_snapshot();
+        }
         let r_len = self.reading.chars().count();
         self.cursor_pos = self.cursor_pos.min(r_len);
         if self.cursor_pos >= r_len && (!self.raw_romaji.is_empty() || self.reading.is_empty()) {
@@ -401,6 +480,7 @@ impl ToraHimeEngine {
             None => return false,
         };
         if let Some(next) = cycle_kana_modifier(ch) {
+            self.push_undo_snapshot();
             let e_byte = s_byte + ch.len_utf8();
             let mut buf = [0u8; 4];
             self.reading.replace_range(s_byte..e_byte, next.encode_utf8(&mut buf));
@@ -419,6 +499,7 @@ impl ToraHimeEngine {
             return false;
         }
         if !self.raw_romaji.is_empty() && self.cursor_pos >= r_len {
+            self.push_undo_snapshot();
             self.raw_romaji.pop();
             self.reading = romaji_to_hiragana(&self.raw_romaji);
             self.cursor_pos = self.reading.chars().count();
@@ -435,6 +516,7 @@ impl ToraHimeEngine {
             self.display_forbidden.clear();
             true
         } else if !self.reading.is_empty() {
+            self.push_undo_snapshot();
             let del_idx = self.cursor_pos - 1;
             let s_byte = char_to_byte_idx(&self.reading, del_idx);
             let e_byte = char_to_byte_idx(&self.reading, self.cursor_pos);
@@ -554,30 +636,44 @@ impl ToraHimeEngine {
         self.layouts.distortion_12key.resolve_flick_direction(key_id, dx, dy)
     }
 
-    /// Fast keystroke conversion skipping Nagamochi neural inference for instant typing feedback.
+    /// Fast keystroke conversion using MitsumePruner + CRF Viterbi only (skips 6L CharLM & Nagamochi).
     pub fn convert_live_fast(&mut self) -> LiveConversionState {
-        self.convert_live_with_mode(false)
+        self.convert_live_with_mode(false, None)
+            .unwrap_or_else(|| self.last_state.clone())
     }
 
-    /// Second-stage refinement using Nagamochi (Hybrid rescoring or NagamochiOnly generation).
-    pub fn refine_live_nagamochi(&mut self) -> LiveConversionState {
+    /// Second-stage cancellable refinement running full Mitsume CharLM + Nagamochi (when enabled).
+    /// Returns `None` if cancelled mid-flight (leaving `locked_prefix`, `prev_active_segments`, and `last_state` intact).
+    pub fn refine_live_cancellable(&mut self, cancel: Option<&AtomicBool>) -> Option<LiveConversionState> {
         if self.reading.is_empty() {
-            return self.convert_live_with_mode(false);
+            return Some(self.convert_live_fast());
         }
-        if self.nagamochi.is_none() || matches!(self.mode, EngineMode::LexiconOnly | EngineMode::MitsumeOnly) {
-            if self.last_state.reading != self.reading {
-                return self.convert_live_with_mode(false);
-            }
-            return self.last_state.clone();
+        let r_len = self.reading.chars().count();
+        if r_len == 1 && self.overrides.is_empty() && self.locked_prefix.is_empty() {
+            return Some(self.last_state.clone());
         }
-        self.convert_live_with_mode(true)
+        if self.mode == EngineMode::LexiconOnly {
+            return Some(self.last_state.clone());
+        }
+        if self.mode == EngineMode::MitsumeOnly && !self.mitsume.is_neural_loaded() {
+            return Some(self.last_state.clone());
+        }
+        self.convert_live_with_mode(true, cancel)
+    }
+
+    /// Second-stage refinement using full Mitsume CharLM + Nagamochi.
+    pub fn refine_live_nagamochi(&mut self) -> LiveConversionState {
+        self.refine_live_cancellable(None)
+            .unwrap_or_else(|| self.last_state.clone())
     }
 
     /// Executes real-time conversion according to active `EngineMode`.
     pub fn convert_live(&mut self) -> LiveConversionState {
-        self.convert_live_with_mode(true)
+        self.convert_live_with_mode(true, None)
+            .unwrap_or_else(|| self.last_state.clone())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn convert_gap_with_mode(
         &mut self,
         gap_reading: &str,
@@ -585,11 +681,15 @@ impl ToraHimeEngine {
         gap_left_ctx: &str,
         gap_right_ctx: &str,
         local_constraints: &BoundaryConstraints,
-        allow_nagamochi: bool,
-    ) -> (Vec<(usize, usize, String, String)>, bool, bool, bool) {
+        allow_heavy: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Vec<(usize, usize, String, String)>, bool, bool, bool)> {
         let g_len = gap_reading.chars().count();
         if g_len == 0 {
-            return (Vec::new(), false, false, false);
+            return Some((Vec::new(), false, false, false));
+        }
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
         }
         let mut used_mitsume_neural = false;
         let mut used_nagamochi = false;
@@ -619,13 +719,29 @@ impl ToraHimeEngine {
                     .unwrap_or_default()
             }
             EngineMode::MitsumeOnly => {
-                let conv = self.mitsume.convert(
-                    gap_reading,
-                    gap_left_ctx,
-                    gap_right_ctx,
-                    local_constraints,
-                    4,
-                );
+                let conv = if allow_heavy {
+                    self.mitsume.convert_with_options(
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        4,
+                        true,
+                        torahime_mitsume::config::MAX_CONTEXT,
+                        cancel,
+                    )?
+                } else {
+                    self.mitsume.convert_with_options(
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        1,
+                        false,
+                        32,
+                        cancel,
+                    )?
+                };
                 used_mitsume_neural = conv.used_neural;
                 conv.candidates
                     .first()
@@ -638,16 +754,17 @@ impl ToraHimeEngine {
                     .unwrap_or_default()
             }
             EngineMode::NagamochiOnly => {
-                if allow_nagamochi {
+                if allow_heavy {
                     if let Some(ref mut ng) = self.nagamochi {
                         let kata = hira_to_kata(gap_reading);
-                        let gen = ng.generate(
+                        let gen = ng.generate_cancellable(
                             &kata,
                             gap_left_ctx,
                             gap_right_ctx,
                             g_len * 3 + 8,
                             self.hybrid_cfg.nagamochi_budget_ms,
-                        );
+                            cancel,
+                        )?;
                         used_nagamochi = true;
                         used_rag = gen.used_correction_rag;
                         segment_surface_with_reading(
@@ -657,13 +774,16 @@ impl ToraHimeEngine {
                             &self.display_forbidden,
                         )
                     } else {
-                        let conv = self.mitsume.convert(
+                        let conv = self.mitsume.convert_with_options(
                             gap_reading,
                             gap_left_ctx,
                             gap_right_ctx,
                             local_constraints,
                             1,
-                        );
+                            true,
+                            torahime_mitsume::config::MAX_CONTEXT,
+                            cancel,
+                        )?;
                         used_mitsume_neural = conv.used_neural;
                         conv.candidates
                             .first()
@@ -676,13 +796,16 @@ impl ToraHimeEngine {
                             .unwrap_or_default()
                     }
                 } else {
-                    let conv = self.mitsume.convert(
+                    let conv = self.mitsume.convert_with_options(
                         gap_reading,
                         gap_left_ctx,
                         gap_right_ctx,
                         local_constraints,
                         1,
-                    );
+                        false,
+                        32,
+                        cancel,
+                    )?;
                     used_mitsume_neural = conv.used_neural;
                     conv.candidates
                         .first()
@@ -696,16 +819,17 @@ impl ToraHimeEngine {
                 }
             }
             EngineMode::Hybrid => {
-                if !self.mitsume.has_full_dict() && allow_nagamochi {
+                if !self.mitsume.has_full_dict() && allow_heavy && g_len <= 36 {
                     if let Some(ref mut ng) = self.nagamochi {
                         let kata = hira_to_kata(gap_reading);
-                        let gen = ng.generate(
+                        let gen = ng.generate_cancellable(
                             &kata,
                             gap_left_ctx,
                             gap_right_ctx,
                             g_len * 3 + 8,
                             self.hybrid_cfg.nagamochi_budget_ms,
-                        );
+                            cancel,
+                        )?;
                         used_nagamochi = true;
                         used_rag = gen.used_correction_rag;
                         let segs = segment_surface_with_reading(
@@ -714,27 +838,43 @@ impl ToraHimeEngine {
                             &self.display_pinned,
                             &self.display_forbidden,
                         );
-                        return (
+                        return Some((
                             segs.into_iter()
                                 .map(|(rs, re, r, s)| (rs + gap_start, re + gap_start, r, s))
                                 .collect(),
                             false,
                             used_nagamochi,
                             used_rag,
-                        );
+                        ));
                     }
                 }
-                let conv = self.mitsume.convert(
-                    gap_reading,
-                    gap_left_ctx,
-                    gap_right_ctx,
-                    local_constraints,
-                    self.hybrid_cfg.max_rescore_candidates,
-                );
+                let conv = if allow_heavy {
+                    self.mitsume.convert_with_options(
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        self.hybrid_cfg.max_rescore_candidates,
+                        true,
+                        torahime_mitsume::config::MAX_CONTEXT,
+                        cancel,
+                    )?
+                } else {
+                    self.mitsume.convert_with_options(
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        1,
+                        false,
+                        32,
+                        cancel,
+                    )?
+                };
                 used_mitsume_neural = conv.used_neural;
                 let mut best_idx = 0usize;
 
-                if allow_nagamochi && conv.candidates.len() > 1 {
+                if allow_heavy && g_len <= 36 && conv.candidates.len() > 1 {
                     if let Some(ref mut ng) = self.nagamochi {
                         let margin = conv.candidates[0].score - conv.candidates[1].score;
                         let confident_skip = conv.used_neural
@@ -748,12 +888,13 @@ impl ToraHimeEngine {
                         if should_rescore {
                             let kata = hira_to_kata(gap_reading);
                             let texts: Vec<&str> = conv.candidates.iter().map(|c| c.text.as_str()).collect();
-                            let (ng_scores, rag) = ng.rescore_candidates(
+                            let (ng_scores, rag) = ng.rescore_candidates_cancellable(
                                 &kata,
                                 gap_left_ctx,
                                 gap_right_ctx,
                                 &texts,
-                            );
+                                cancel,
+                            )?;
                             used_nagamochi = true;
                             used_rag = rag;
                             let mut best_fused = f32::NEG_INFINITY;
@@ -781,7 +922,7 @@ impl ToraHimeEngine {
             }
         };
 
-        (
+        Some((
             local_segs
                 .into_iter()
                 .map(|(rs, re, r, s)| (rs + gap_start, re + gap_start, r, s))
@@ -789,10 +930,14 @@ impl ToraHimeEngine {
             used_mitsume_neural,
             used_nagamochi,
             used_rag,
-        )
+        ))
     }
 
-    fn convert_live_with_mode(&mut self, allow_nagamochi: bool) -> LiveConversionState {
+    fn convert_live_with_mode(
+        &mut self,
+        allow_heavy: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<LiveConversionState> {
         let start = Instant::now();
         if self.reading.is_empty() {
             self.cursor_pos = 0;
@@ -815,20 +960,37 @@ impl ToraHimeEngine {
                 frozen_reading_len: 0,
             };
             self.last_state = st.clone();
-            return st;
+            return Some(st);
         }
 
         let r_chars: Vec<char> = self.reading.chars().collect();
         let r_len = r_chars.len();
         self.cursor_pos = self.cursor_pos.min(r_len);
 
-        // Sanitize locked prefix bounds against current reading length.
-        self.locked_prefix.retain(|s| s.reading_end <= r_len);
-        let locked_end = self.locked_prefix.last().map_or(0, |s| s.reading_end);
+        // Single-character input stays unconverted until the user taps it to choose a candidate.
+        if r_len == 1 && self.overrides.is_empty() && self.locked_prefix.is_empty() {
+            let r = self.reading.clone();
+            return Some(self.finalize_live_state_locked(
+                vec![(0, 1, r.clone(), r, false)],
+                false,
+                false,
+                false,
+                start.elapsed().as_micros() as u64,
+            ));
+        }
+
+        // Snapshot valid locked prefix without mutating `self.locked_prefix` before cancellation check.
+        let valid_locked: Vec<LockedSegment> = self
+            .locked_prefix
+            .iter()
+            .filter(|s| s.reading_end <= r_len)
+            .cloned()
+            .collect();
+        let locked_end = valid_locked.last().map_or(0, |s| s.reading_end);
 
         // Gather non-overlapping fixed anchors: locked_prefix + overrides strictly >= locked_end.
         let mut anchors: Vec<(usize, usize, String, String, bool)> = Vec::new();
-        for seg in &self.locked_prefix {
+        for seg in &valid_locked {
             anchors.push((
                 seg.reading_start,
                 seg.reading_end,
@@ -883,8 +1045,9 @@ impl ToraHimeEngine {
                     &resolved_left,
                     &gap_right,
                     &local_bc,
-                    allow_nagamochi,
-                );
+                    allow_heavy,
+                    cancel,
+                )?;
                 used_mitsume_neural |= um;
                 used_nagamochi |= un;
                 used_rag |= ur;
@@ -914,8 +1077,9 @@ impl ToraHimeEngine {
                 &resolved_left,
                 &right_ctx,
                 &local_bc,
-                allow_nagamochi,
-            );
+                allow_heavy,
+                cancel,
+            )?;
             used_mitsume_neural |= um;
             used_nagamochi |= un;
             used_rag |= ur;
@@ -923,6 +1087,9 @@ impl ToraHimeEngine {
                 assembled.push((rs, re, r, s, false));
             }
         }
+
+        // Only mutate `locked_prefix` / `prev_active_segments` once conversion finished uncancelled.
+        self.locked_prefix = valid_locked;
 
         // Auto-freeze stable prefix segments well behind the tail when cursor is at the end.
         let mut next_prev_active: Vec<(usize, usize, String)> = Vec::new();
@@ -969,13 +1136,13 @@ impl ToraHimeEngine {
         }
         self.prev_active_segments = next_prev_active;
 
-        self.finalize_live_state_locked(
+        Some(self.finalize_live_state_locked(
             assembled,
             used_mitsume_neural,
             used_nagamochi,
             used_rag,
             start.elapsed().as_micros() as u64,
-        )
+        ))
     }
 
     fn finalize_live_state_locked(
@@ -1132,6 +1299,7 @@ impl ToraHimeEngine {
         };
 
         // Preserve previously human-validated prefix strictly before the affected segment.
+        self.push_undo_snapshot();
         self.promote_prior_human_prefix(affect_start, r_pos);
         // Only remove overrides conflicting directly with this toggle; keep all other human selections!
         if is_merge {
@@ -1173,7 +1341,7 @@ impl ToraHimeEngine {
                 start.elapsed().as_micros() as u64,
             );
         }
-        self.convert_live_with_mode(false)
+        self.convert_live_fast()
     }
 
     /// Toggles a `|` divider directly at a reading character boundary index,
@@ -1183,6 +1351,7 @@ impl ToraHimeEngine {
         if r_pos == 0 || r_pos >= n {
             return self.convert_live_fast();
         }
+        self.push_undo_snapshot();
         let existing_seg = self
             .last_state
             .segments
@@ -1256,7 +1425,7 @@ impl ToraHimeEngine {
                 let full_left = format!("{}{}", self.left_context, left_seg);
                 let full_right = format!("{}{}", right_seg, self.right_context);
                 let kata = hira_to_kata(&seg.reading);
-                let top_n = items.len().min(6);
+                let top_n = items.len().min(8);
                 let refs: Vec<&str> = items[..top_n].iter().map(|i| i.text.as_str()).collect();
                 let (ns, _) = ng.rescore_candidates(&kata, &full_left, &full_right, &refs);
                 for (it, &score) in items[..top_n].iter_mut().zip(ns.iter()) {
@@ -1274,6 +1443,7 @@ impl ToraHimeEngine {
         let r_len = self.reading.chars().count();
         if let Some(seg) = self.last_state.segments.get(seg_idx).cloned() {
             if seg.surface != surface {
+                self.push_undo_snapshot();
                 self.has_explicit_correction = true;
             }
             self.overrides
@@ -1302,11 +1472,12 @@ impl ToraHimeEngine {
                 }
             }
         }
-        self.convert_live_with_mode(false)
+        self.convert_live_fast()
     }
 
     /// Commits current conversion, advances Nagamochi's persistent RWKV-7 history state
-    /// (saving an LRU correction snapshot if the user corrected a segment!), and resets composing buffer.
+    /// (saving an LRU correction snapshot if the user corrected a segment!), preserves a reconversion
+    /// snapshot for post-commit `↶`, and resets composing buffer.
     pub fn commit(&mut self) -> String {
         if self.last_state.display_text.is_empty() && !self.reading.is_empty() {
             self.convert_live();
@@ -1314,6 +1485,21 @@ impl ToraHimeEngine {
         let committed = self.last_state.display_text.clone();
         let reading_snapshot = self.reading.clone();
         let is_corr = self.has_explicit_correction;
+        let prev_left_context = self.left_context.clone();
+        let composing_snap = self.capture_composing_snapshot();
+        let undo_stack_snap = self.composing_undo_stack.clone();
+
+        if !committed.is_empty() && !reading_snapshot.is_empty() {
+            self.last_commit_snapshot = Some(LastCommitSnapshot {
+                committed_text: committed.clone(),
+                prev_left_context,
+                composing: composing_snap,
+                undo_stack: undo_stack_snap,
+            });
+        } else {
+            self.last_commit_snapshot = None;
+        }
+
         if !committed.is_empty() {
             if let Some(ref mut ng) = self.nagamochi {
                 let rk = if is_corr {
@@ -1352,6 +1538,17 @@ impl ToraHimeEngine {
     /// Commits arbitrary text directly (e.g., tapping the seamless English suggestion chip on QWERTY),
     /// advances `left_context` and Nagamochi persistent history, and clears composing state.
     pub fn commit_direct(&mut self, text: &str) -> String {
+        let prev_left_context = self.left_context.clone();
+        if !text.is_empty() && !self.reading.is_empty() {
+            self.last_commit_snapshot = Some(LastCommitSnapshot {
+                committed_text: text.to_string(),
+                prev_left_context,
+                composing: self.capture_composing_snapshot(),
+                undo_stack: self.composing_undo_stack.clone(),
+            });
+        } else {
+            self.last_commit_snapshot = None;
+        }
         if !text.is_empty() {
             if let Some(ref mut ng) = self.nagamochi {
                 ng.record_commit(None, text, false);
@@ -1382,6 +1579,28 @@ impl ToraHimeEngine {
         text.to_string()
     }
 
+    /// Pops and restores the previous composing snapshot (for `↶` while editing).
+    pub fn undo_composing(&mut self) -> Option<LiveConversionState> {
+        let snap = self.composing_undo_stack.pop()?;
+        self.restore_composing_snapshot(snap);
+        Some(self.convert_live_fast())
+    }
+
+    /// Rolls back the most recent commit and restores its exact composing state for reconversion.
+    pub fn reconvert_last_commit(&mut self) -> Option<LiveConversionState> {
+        if !self.reading.is_empty() {
+            return None;
+        }
+        let snap = self.last_commit_snapshot.take()?;
+        if let Some(ref mut ng) = self.nagamochi {
+            ng.undo_last_commit();
+        }
+        self.left_context = snap.prev_left_context;
+        self.restore_composing_snapshot(snap.composing);
+        self.composing_undo_stack = snap.undo_stack;
+        Some(self.convert_live_fast())
+    }
+
     pub fn clear_composing(&mut self) {
         self.raw_romaji.clear();
         self.reading.clear();
@@ -1393,6 +1612,7 @@ impl ToraHimeEngine {
         self.locked_prefix.clear();
         self.prev_active_segments.clear();
         self.human_boundary_positions.clear();
+        self.composing_undo_stack.clear();
         self.has_explicit_correction = false;
         self.english_suggestion = None;
     }
@@ -1743,5 +1963,105 @@ mod tests {
         assert!(later.segments.iter().any(|s| s.reading_end == 8));
         // Previously human-validated segment [0..3] should now be locked in prefix!
         assert!(later.segments[0].locked, "expected prior human-validated segment locked: {:?}", later.segments);
+    }
+
+    #[test]
+    fn test_single_char_does_not_auto_convert_until_candidate_selected() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::MitsumeOnly);
+        eng.append_kana("あ");
+        let st = eng.convert_live_fast();
+        assert_eq!(st.display_text, "あ");
+        assert_eq!(st.segments.len(), 1);
+        assert_eq!(st.segments[0].surface, "あ");
+
+        let refined = eng.refine_live_cancellable(None).expect("refine result");
+        assert_eq!(refined.display_text, "あ");
+
+        let cands = eng.segment_candidates(0);
+        assert!(!cands.is_empty());
+        let picked = eng.select_segment_candidate(0, "亜");
+        assert_eq!(picked.display_text, "亜");
+    }
+
+    #[test]
+    fn test_undo_composing_and_reconvert_last_commit() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        eng.append_kana("きょうは");
+        let s1 = eng.convert_live_fast();
+        assert_eq!(s1.display_text, "今日は");
+
+        eng.append_kana("てんき");
+        let s2 = eng.convert_live_fast();
+        assert_eq!(s2.display_text, "今日は天気");
+
+        // Undo restores previous composing snapshot ("きょうは").
+        let u1 = eng.undo_composing().expect("undo composing should succeed");
+        assert_eq!(u1.reading, "きょうは");
+        assert_eq!(u1.display_text, "今日は");
+
+        // Commit then reconvert restores the exact composing state.
+        let committed = eng.commit();
+        assert_eq!(committed, "今日は");
+        assert!(eng.reading.is_empty());
+
+        let reconv = eng.reconvert_last_commit().expect("reconvert should succeed");
+        assert_eq!(reconv.reading, "きょうは");
+        assert_eq!(reconv.display_text, "今日は");
+        assert!(eng.left_context.is_empty());
+        assert!(eng.reconvert_last_commit().is_none(), "cannot reconvert while composing");
+    }
+
+    #[test]
+    fn test_bracket_candidates_and_inline_brackets() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        eng.append_kana("かっこ");
+        let _ = eng.convert_live_fast();
+        let cands = eng.segment_candidates(0);
+        let texts: Vec<&str> = cands.iter().map(|c| c.text.as_str()).collect();
+        assert!(
+            texts.contains(&"（）") || texts.contains(&"「」") || texts.contains(&"()"),
+            "expected bracket candidates for かっこ, got {texts:?}"
+        );
+
+        eng.clear_composing();
+        eng.append_kana("「きょう」");
+        let inline = eng.convert_live_fast();
+        assert!(inline.display_text.contains('「') && inline.display_text.contains('」'), "got {}", inline.display_text);
+        assert!(inline.display_text.contains("今日"), "got {}", inline.display_text);
+    }
+
+    #[test]
+    fn test_mixed_ascii_digits_in_composing() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        eng.append_kana("きょうは100です");
+        let s1 = eng.convert_live_fast();
+        assert_eq!(s1.segmented_text, "今日|は|100|です");
+
+        eng.clear_composing();
+        eng.append_kana("にほんごIME");
+        let s2 = eng.convert_live_fast();
+        assert_eq!(s2.segmented_text, "日本語|IME");
+    }
+
+    #[test]
+    fn test_refine_cancellation_preserves_state() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::Hybrid);
+        eng.append_kana("きょうはいいてんきですねあした");
+        let fast = eng.convert_live_fast();
+        let frozen_before = eng.locked_prefix.clone();
+        let prev_active_before = eng.prev_active_segments.clone();
+        let last_state_before = eng.last_state.clone();
+
+        let cancel = AtomicBool::new(true);
+        assert!(eng.refine_live_cancellable(Some(&cancel)).is_none());
+        assert_eq!(eng.locked_prefix.len(), frozen_before.len());
+        assert_eq!(eng.prev_active_segments, prev_active_before);
+        assert_eq!(eng.last_state.display_text, last_state_before.display_text);
+        assert_eq!(eng.last_state.display_text, fast.display_text);
     }
 }

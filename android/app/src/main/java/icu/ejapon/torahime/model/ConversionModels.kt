@@ -69,6 +69,8 @@ data class FlickMap(
             "undo" -> "戻"
             "cursor_left" -> "←"
             "cursor_right" -> "→"
+            "cursor_up" -> "↑"
+            "cursor_down" -> "↓"
             "open_emoji" -> "☺"
             "open_symbols" -> "☆123"
             "modifier_cycle" -> "゛゜"

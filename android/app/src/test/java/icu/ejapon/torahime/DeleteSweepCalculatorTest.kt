@@ -39,4 +39,16 @@ class DeleteSweepCalculatorTest {
         assertFalse(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = -10f, dyPx = 0f, thresholdPx = 16f))
         assertFalse(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = 24f, dyPx = 0f, thresholdPx = 16f))
     }
+
+    @Test
+    fun upwardVerticalDeltaControlsForwardDelete() {
+        val text = "あいうえおかきくけこ"
+        val step = 18f
+        // Negative dy (moving upward from originY) grows forward delete count.
+        assertEquals(1, DeleteSweepCalculator.computeDeleteCharCount(text, deltaPx = 0f, stepPx = step, direction = DeleteSweepDirection.FORWARD))
+        assertEquals(2, DeleteSweepCalculator.computeDeleteCharCount(text, deltaPx = -18f, stepPx = step, direction = DeleteSweepDirection.FORWARD))
+        assertEquals(4, DeleteSweepCalculator.computeDeleteCharCount(text, deltaPx = -54f, stepPx = step, direction = DeleteSweepDirection.FORWARD))
+        // Dragging back downward past stepPx cancels deletion.
+        assertEquals(0, DeleteSweepCalculator.computeDeleteCharCount(text, deltaPx = 20f, stepPx = step, direction = DeleteSweepDirection.FORWARD))
+    }
 }
