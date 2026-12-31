@@ -21,11 +21,11 @@ import kotlin.math.abs
 
 /**
  * Real-time Japanese conversion bar replacing the traditional candidate strip.
- * Renders live converted text with crisp vertical `|` segment dividers:
+ * Renders live converted text with crisp vertical `|` segment dividers and faint `·` split hints:
  * - Tap an existing `|` to merge adjacent segments.
- * - Tap an inter-character gap inside a segment to insert `|` and split.
- * - Tap a segment body to open its alternate candidate popup.
- * - Pinned right-side `確定` button commits immediately; optional English suggestion chip appears on QWERTY.
+ * - Tap an inter-character gap (`·`) inside a segment to insert `|` and split.
+ * - Tap a segment body to open its alternate candidate popup (with Split/Merge actions).
+ * - Compact `🌐` button next to `⚙` opens the Android IME switcher.
  */
 class LiveConversionBarView(context: Context) : LinearLayout(context) {
 
@@ -35,6 +35,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
     var onCommitDirect: ((String) -> Unit)? = null
     var onUndoClicked: (() -> Unit)? = null
     var onOpenSettingsClicked: (() -> Unit)? = null
+    var onOpenImePickerClicked: (() -> Unit)? = null
 
     private val scrollView: HorizontalScrollView
     private val textCanvas: ConversionStripCanvas
@@ -46,24 +47,39 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(ContextCompat.getColor(context, R.color.th_bar_bg))
-        val padH = dp(6)
+        val padH = dp(4)
         setPadding(padH, dp(4), padH, dp(4))
 
         val settingsIcon = TextView(context).apply {
             text = "⚙"
             textSize = 18f
             gravity = Gravity.CENTER
+            contentDescription = "設定を開く"
             setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(7), dp(6), dp(5), dp(6))
             setOnClickListener { onOpenSettingsClicked?.invoke() }
         }
         addView(settingsIcon, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)))
+
+        val imePickerIcon = TextView(context).apply {
+            text = "🌐"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            contentDescription = "キーボードを切替"
+            setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
+            setPadding(dp(4), dp(6), dp(7), dp(6))
+            setOnClickListener { onOpenImePickerClicked?.invoke() }
+        }
+        addView(imePickerIcon, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)))
 
         englishChip = TextView(context).apply {
             visibility = GONE
             textSize = 13f
             setTextColor(ContextCompat.getColor(context, R.color.th_key_accent_fg))
-            setBackgroundColor(ContextCompat.getColor(context, R.color.th_key_accent_bg))
+            background = RoundedPillDrawable(
+                ContextCompat.getColor(context, R.color.th_key_accent_bg),
+                dp(12).toFloat()
+            )
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener {
                 val word = text?.toString().orEmpty()
@@ -115,7 +131,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         })
     }
 
-    fun updateState(state: LiveConversionState, showUndo: Boolean) {
+    fun updateState(state: LiveConversionState, showUndo: Boolean, isEnglish12Key: Boolean = false) {
         val en = state.englishSuggestion
         if (!en.isNullOrEmpty()) {
             englishChip.text = en
@@ -125,6 +141,11 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         }
         undoBtn.visibility = if (showUndo && state.displayText.isEmpty()) VISIBLE else GONE
         commitBtn.alpha = if (state.displayText.isNotEmpty()) 1.0f else 0.45f
+        textCanvas.hintText = if (isEnglish12Key) {
+            "12キー英語 — あa長押しでQWERTY"
+        } else {
+            "寅姫 — 入力すると変換表示（｜で文節編集）"
+        }
         textCanvas.setConversion(state.displayText, state.segments)
         scrollView.post {
             scrollView.fullScroll(View.FOCUS_RIGHT)
@@ -143,24 +164,32 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
 private class ConversionStripCanvas(context: Context) : View(context) {
     var onTapBoundary: ((Int) -> Unit)? = null
     var onTapSegment: ((segIdx: Int, screenX: Int) -> Unit)? = null
+    var hintText: String = "寅姫 — 入力すると変換表示（｜で文節編集）"
 
     private var displayText: String = ""
     private var segments: List<LiveSegment> = emptyList()
     private var charEdges: FloatArray = floatArrayOf(0f)
 
     private val density = resources.displayMetrics.density
+    private val sp20 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f, resources.displayMetrics)
+    private val sp12 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12.5f, resources.displayMetrics)
+
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_fg)
-        textSize = 20f * resources.displayMetrics.scaledDensity
+        textSize = sp20
     }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
-        textSize = 13f * resources.displayMetrics.scaledDensity
+        textSize = sp12
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_divider)
-        strokeWidth = 2.2f * density
+        strokeWidth = 2.6f * density
         strokeCap = Paint.Cap.ROUND
+    }
+    private val splitHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_sub)
+        alpha = 90
     }
     private val segBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_bg)
@@ -168,11 +197,12 @@ private class ConversionStripCanvas(context: Context) : View(context) {
 
     private var downX = 0f
     private var downY = 0f
-    private val touchSlop = 10f * density
-    private val padH = 12f * density
-    private val dividerGap = 10f * density
-    private val divRadius = 14f * density
-    private val splitRadius = 9f * density
+    private val touchSlop = 14f * density
+    private val padH = 10f * density
+    private val dividerGap = 14f * density
+    private val interCharGap = 2.5f * density
+    private val divRadius = 18f * density
+    private val splitRadius = 11f * density
 
     fun setConversion(text: String, segs: List<LiveSegment>) {
         displayText = text
@@ -194,12 +224,15 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         for (i in 0 until len) {
             val w = textPaint.measureText(displayText, i, i + 1)
             curX += w
-            if (dividerSet.contains(i + 1)) {
-                // Center the edge inside the divider spacing so tapping `|` hits cleanly.
-                edges[i + 1] = curX + dividerGap * 0.5f
+            val nextIdx = i + 1
+            if (dividerSet.contains(nextIdx)) {
+                edges[nextIdx] = curX + dividerGap * 0.5f
                 curX += dividerGap
+            } else if (nextIdx < len) {
+                edges[nextIdx] = curX + interCharGap * 0.5f
+                curX += interCharGap
             } else {
-                edges[i + 1] = curX
+                edges[nextIdx] = curX
             }
         }
         charEdges = edges
@@ -216,9 +249,8 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         super.onDraw(canvas)
         val cy = height * 0.5f
         if (displayText.isEmpty()) {
-            val hint = "寅姫 — 入力するとここにリアルタイム変換（｜で文節編集）"
             val fm = hintPaint.fontMetrics
-            canvas.drawText(hint, padH, cy - (fm.ascent + fm.descent) * 0.5f, hintPaint)
+            canvas.drawText(hintText, padH, cy - (fm.ascent + fm.descent) * 0.5f, hintPaint)
             return
         }
 
@@ -230,29 +262,35 @@ private class ConversionStripCanvas(context: Context) : View(context) {
             dividerSet.add(segments[i].displayEnd)
         }
 
-        // Draw subtle rounded pill behind each segment for crisp visual grouping.
+        // Rounded pill behind each segment for crisp grouping.
         for (seg in segments) {
             val ds = seg.displayStart.coerceIn(0, charEdges.size - 1)
             val de = seg.displayEnd.coerceIn(0, charEdges.size - 1)
-            val left = charEdges[ds] + if (ds > 0) dividerGap * 0.35f else 0f
-            val right = charEdges[de] - if (dividerSet.contains(de)) dividerGap * 0.35f else 0f
+            val left = charEdges[ds] + if (ds > 0) dividerGap * 0.28f else 0f
+            val right = charEdges[de] - if (dividerSet.contains(de)) dividerGap * 0.28f else 0f
             if (right > left) {
                 rect.set(left - 2f * density, 4f * density, right + 2f * density, height - 4f * density)
                 canvas.drawRoundRect(rect, 8f * density, 8f * density, segBgPaint)
             }
         }
 
-        // Draw characters.
+        // Characters, bold `|` segment dividers, and faint `·` split hints inside multi-char segments.
         var curX = padH
-        for (i in displayText.indices) {
+        val len = displayText.length
+        for (i in 0 until len) {
             val ch = displayText.substring(i, i + 1)
             val w = textPaint.measureText(ch)
             canvas.drawText(ch, curX, baseline, textPaint)
             curX += w
-            if (dividerSet.contains(i + 1)) {
+            val nextIdx = i + 1
+            if (dividerSet.contains(nextIdx)) {
                 val divX = curX + dividerGap * 0.5f
                 canvas.drawLine(divX, 7f * density, divX, height - 7f * density, dividerPaint)
                 curX += dividerGap
+            } else if (nextIdx < len) {
+                val dotX = curX + interCharGap * 0.5f
+                canvas.drawCircle(dotX, height - 8.5f * density, 1.4f * density, splitHintPaint)
+                curX += interCharGap
             }
         }
     }

@@ -82,6 +82,11 @@ class QwertyGlideView(context: Context) : View(context) {
         textSize = 15f * density
         typeface = Typeface.DEFAULT_BOLD
     }
+    private val mutedAaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_sub)
+        textAlign = Paint.Align.CENTER
+        textSize = 13f * density
+    }
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -120,9 +125,14 @@ class QwertyGlideView(context: Context) : View(context) {
                 k.role == KeyRole.CHARACTER || k.role == KeyRole.SPACE -> keyBgPaint
                 else -> fnBgPaint
             }
-            // Identical corner rounding for locked 🌐 key across 12-key and QWERTY.
+            // Identical corner rounding for locked あa key across 12-key and QWERTY.
             val keyCorner = if (k.role == KeyRole.GLOBE) min(8f * density * 1.4f, r.height() * 0.35f) else corner
             canvas.drawRoundRect(r, keyCorner, keyCorner, paint)
+
+            if (k.role == KeyRole.GLOBE) {
+                canvas.drawAaToggleLabel(r.centerX(), r.centerY(), density, 2, accentLabelPaint, mutedAaPaint)
+                continue
+            }
 
             val displayLabel = if (shiftActive && k.role == KeyRole.CHARACTER && k.label.length == 1) {
                 k.label.uppercase()
@@ -131,12 +141,12 @@ class QwertyGlideView(context: Context) : View(context) {
             }
             val tp = if (k.role == KeyRole.PRIMARY_ACTION) accentLabelPaint else labelPaint
             tp.textSize = when (k.role) {
-                KeyRole.GLOBE -> 20f * density
                 KeyRole.SYMBOLS -> 14f * density
                 KeyRole.FUNCTION -> 14f * density
                 KeyRole.PRIMARY_ACTION -> 16f * density
                 KeyRole.SPACE -> 13f * density
                 KeyRole.CHARACTER -> 18f * density
+                else -> 16f * density
             }
             val fm = tp.fontMetrics
             canvas.drawText(displayLabel, r.centerX(), r.centerY() - (fm.ascent + fm.descent) * 0.5f, tp)

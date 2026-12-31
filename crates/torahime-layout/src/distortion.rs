@@ -207,22 +207,176 @@ impl DistortionProfile {
             } else {
                 [key.rect.cx(), key.rect.cy()]
             };
-            // Sort border points angularly around centroid to form a clean closed polygon loop.
-            border_pts.sort_by(|a, b| {
-                let aa = (a[1] - centroid[1]).atan2(a[0] - centroid[0]);
-                let ab = (b[1] - centroid[1]).atan2(b[0] - centroid[0]);
-                aa.total_cmp(&ab)
-            });
+            // Smooth border points using Andrew's monotone chain 2D convex hull so key outlines are crisp and jitter-free.
+            let hull = convex_hull_2d(border_pts);
             polys.push(KeyPolygon {
                 key_id: key.id.clone(),
                 centroid,
                 bounds: [min_x, min_y, max_x, max_y],
-                vertices: border_pts,
+                vertices: hull,
                 flick_boundaries: self.get_or_default(&key.id).flick_boundaries,
                 rotation_rad: self.get_or_default(&key.id).rotation_rad,
             });
         }
         polys
+    }
+
+    /// Automatically fits per-key distortion parameters (`center_offset`, `scale`, `rotation_rad`,
+    /// `flick_boundaries`, `deadzone_radius`, `voronoi_weight`) from guided user typing/flick strokes.
+    /// Unmeasured `KeyRole::Character` keys are smoothly interpolated via inverse-distance weighting (IDW),
+    /// while bottom-left `globe` and edge functional keys stay anchored.
+    pub fn fit_from_strokes(layout: &KeyboardLayoutSpec, strokes: &[CalibrationStroke]) -> Self {
+        let mut prof = Self::new(&layout.id);
+        let mut by_key: FxHashMap<String, Vec<&CalibrationStroke>> = FxHashMap::default();
+        for s in strokes {
+            by_key.entry(s.expected_key_id.clone()).or_default().push(s);
+        }
+
+        let mut measured_anchors: Vec<(f32, f32, [f32; 2], f32)> = Vec::new();
+        for key in &layout.keys {
+            if key.role != crate::schema::KeyRole::Character {
+                continue;
+            }
+            let Some(list) = by_key.get(&key.id) else {
+                continue;
+            };
+            if list.is_empty() {
+                continue;
+            }
+            let n = list.len() as f32;
+            let mean_x = list.iter().map(|s| s.touch_x).sum::<f32>() / n;
+            let mean_y = list.iter().map(|s| s.touch_y).sum::<f32>() / n;
+            let ox = (mean_x - key.rect.cx()).clamp(-0.075, 0.075);
+            let oy = (mean_y - key.rect.cy()).clamp(-0.075, 0.075);
+
+            // Anisotropic spread -> scale
+            let var_x = list.iter().map(|s| (s.touch_x - mean_x).powi(2)).sum::<f32>() / n;
+            let var_y = list.iter().map(|s| (s.touch_y - mean_y).powi(2)).sum::<f32>() / n;
+            let sx = if list.len() >= 2 {
+                (0.92 + (var_x.sqrt() / (key.rect.w * 0.25)) * 0.22).clamp(0.78, 1.40)
+            } else {
+                1.0
+            };
+            let sy = if list.len() >= 2 {
+                (0.92 + (var_y.sqrt() / (key.rect.h * 0.25)) * 0.22).clamp(0.78, 1.40)
+            } else {
+                1.0
+            };
+
+            // Mild Voronoi weight reflecting touch spread relative to nominal cell size.
+            let spread_avg = (var_x.sqrt() + var_y.sqrt()) * 0.5;
+            let vw = if list.len() >= 2 {
+                ((spread_avg - 0.032) * 0.35).clamp(-0.014, 0.014)
+            } else {
+                0.0
+            };
+
+            // Circular mean angular twist across non-Center strokes.
+            let mut sin_sum = 0.0f32;
+            let mut cos_sum = 0.0f32;
+            let mut flick_dists = Vec::new();
+            let mut center_dists = Vec::new();
+            for s in list {
+                let dist = (s.dx * s.dx + s.dy * s.dy).sqrt();
+                if let Some(exp) = ideal_angle(s.expected_dir) {
+                    if dist >= 0.025 {
+                        let diff = wrap_angle(s.dy.atan2(s.dx) - exp);
+                        if diff.abs() < 1.05 {
+                            sin_sum += diff.sin();
+                            cos_sum += diff.cos();
+                        }
+                        flick_dists.push(dist);
+                    }
+                } else {
+                    center_dists.push(dist);
+                }
+            }
+            let rotation_rad = if sin_sum != 0.0 || cos_sum != 0.0 {
+                sin_sum.atan2(cos_sum).clamp(-0.55, 0.55)
+            } else {
+                0.0
+            };
+
+            // Per-direction mean angles in rotation-compensated frame -> circular angle bisectors.
+            let dir_mean = |dir: FlickDirection, fallback: f32| -> f32 {
+                let (mut ss, mut cs, mut cnt) = (0.0f32, 0.0f32, 0usize);
+                for s in list {
+                    if s.expected_dir == dir {
+                        let dist = (s.dx * s.dx + s.dy * s.dy).sqrt();
+                        if dist >= 0.025 {
+                            let (rs, rc) = (-rotation_rad).sin_cos();
+                            let rx = s.dx * rc - s.dy * rs;
+                            let ry = s.dx * rs + s.dy * rc;
+                            let a = ry.atan2(rx);
+                            if wrap_angle(a - fallback).abs() < 0.9 {
+                                ss += a.sin();
+                                cs += a.cos();
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    ss.atan2(cs)
+                } else {
+                    fallback
+                }
+            };
+            let a_r = dir_mean(FlickDirection::Right, 0.0);
+            let a_d = dir_mean(FlickDirection::Down, PI * 0.5);
+            let a_l = dir_mean(FlickDirection::Left, PI);
+            let a_u = dir_mean(FlickDirection::Up, -PI * 0.5);
+            let flick_boundaries = [
+                bisect_angle_cw(a_r, a_d),
+                bisect_angle_cw(a_d, a_l),
+                bisect_angle_cw(a_l, a_u),
+                bisect_angle_cw(a_u, a_r),
+            ];
+
+            let max_c = center_dists.into_iter().fold(0.015f32, f32::max);
+            let min_f = flick_dists.into_iter().fold(0.075f32, f32::min);
+            let deadzone_radius = ((max_c + min_f) * 0.5).clamp(0.025, 0.085);
+
+            prof.set_key(
+                &key.id,
+                KeyDistortion {
+                    center_offset: [ox, oy],
+                    scale: [sx, sy],
+                    rotation_rad,
+                    voronoi_weight: vw,
+                    flick_boundaries,
+                    deadzone_radius,
+                },
+            );
+            measured_anchors.push((key.rect.cx(), key.rect.cy(), [ox, oy], rotation_rad));
+        }
+
+        // Smoothly interpolate unmeasured character keys using inverse-distance weighting (IDW).
+        if !measured_anchors.is_empty() {
+            for key in &layout.keys {
+                if key.role != crate::schema::KeyRole::Character || prof.per_key.contains_key(&key.id) {
+                    continue;
+                }
+                let (kx, ky) = (key.rect.cx(), key.rect.cy());
+                let (mut wsum, mut ox, mut oy, mut rs, mut rc) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for &(ax, ay, off, rot) in &measured_anchors {
+                    let d2 = (kx - ax).powi(2) + (ky - ay).powi(2) + 0.01;
+                    let w = 1.0 / d2;
+                    wsum += w;
+                    ox += w * off[0];
+                    oy += w * off[1];
+                    rs += w * rot.sin();
+                    rc += w * rot.cos();
+                }
+                if wsum > 0.0 {
+                    let mut d = KeyDistortion::default();
+                    d.center_offset = [(ox / wsum).clamp(-0.075, 0.075), (oy / wsum).clamp(-0.075, 0.075)];
+                    d.rotation_rad = (rs / wsum).atan2(rc / wsum).clamp(-0.55, 0.55);
+                    prof.set_key(&key.id, d);
+                }
+            }
+        }
+        prof
     }
 
     /// Gently updates a key's center offset and flick twist angle from a confirmed (non-backspaced) stroke.
@@ -249,14 +403,7 @@ impl DistortionProfile {
         d.center_offset[0] += lr * (target_ox - d.center_offset[0]);
         d.center_offset[1] += lr * (target_oy - d.center_offset[1]);
 
-        let expected = match flick_dir {
-            FlickDirection::Right => Some(0.0f32),
-            FlickDirection::Down => Some(PI * 0.5),
-            FlickDirection::Left => Some(PI),
-            FlickDirection::Up => Some(-PI * 0.5),
-            FlickDirection::Center => None,
-        };
-        if let Some(exp_angle) = expected {
+        if let Some(exp_angle) = ideal_angle(flick_dir) {
             if (dx * dx + dy * dy).sqrt() >= d.deadzone_radius * 1.1 {
                 let actual = dy.atan2(dx);
                 let diff = wrap_angle(actual - exp_angle);
@@ -267,6 +414,69 @@ impl DistortionProfile {
         }
         self.set_key(key_id, d);
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibrationStroke {
+    pub expected_key_id: String,
+    pub expected_dir: FlickDirection,
+    pub touch_x: f32,
+    pub touch_y: f32,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+#[inline]
+fn ideal_angle(dir: FlickDirection) -> Option<f32> {
+    match dir {
+        FlickDirection::Right => Some(0.0f32),
+        FlickDirection::Down => Some(PI * 0.5),
+        FlickDirection::Left => Some(PI),
+        FlickDirection::Up => Some(-PI * 0.5),
+        FlickDirection::Center => None,
+    }
+}
+
+#[inline]
+fn bisect_angle_cw(start: f32, end: f32) -> f32 {
+    let mut span = wrap_angle(end - start);
+    if span < 0.0 {
+        span += 2.0 * PI;
+    }
+    wrap_angle(start + span * 0.5)
+}
+
+/// Andrew's monotone chain 2D convex hull returning CCW-ordered outer vertices.
+fn convex_hull_2d(mut pts: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    if pts.len() <= 3 {
+        return pts;
+    }
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6);
+    if pts.len() <= 3 {
+        return pts;
+    }
+    let cross = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| -> f32 {
+        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    };
+    let mut lower = Vec::with_capacity(pts.len());
+    for &p in &pts {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper = Vec::with_capacity(pts.len());
+    for &p in pts.iter().rev() {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

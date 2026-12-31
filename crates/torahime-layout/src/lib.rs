@@ -3,9 +3,9 @@ pub mod glide;
 pub mod presets;
 pub mod schema;
 
-pub use distortion::{DistortionProfile, KeyDistortion, KeyPolygon};
+pub use distortion::{CalibrationStroke, DistortionProfile, KeyDistortion, KeyPolygon};
 pub use glide::{GlideCandidate, GlideDecoder, LanguageHint, TouchPoint};
-pub use presets::{compact_qwerty_layout, default_12key_layout, default_qwerty_layout};
+pub use presets::{compact_qwerty_layout, default_12key_en_layout, default_12key_layout, default_qwerty_layout};
 pub use schema::{
     FlickDirection, FlickMap, KeyAction, KeyRect, KeyRole, KeySpec, KeyboardKind,
     KeyboardLayoutSpec,
@@ -188,16 +188,25 @@ mod tests {
     #[test]
     fn test_globe_and_enter_locked_across_layouts() {
         let l12 = default_12key_layout();
+        let l12_en = default_12key_en_layout();
         let lqw = default_qwerty_layout();
         let lqwc = compact_qwerty_layout();
 
+        assert_eq!(l12.globe_rect(), l12_en.globe_rect());
         assert_eq!(l12.globe_rect(), lqw.globe_rect());
         assert_eq!(l12.globe_rect(), lqwc.globe_rect());
+        for lay in [&l12, &l12_en, &lqw, &lqwc] {
+            assert_eq!(lay.find_key("globe").unwrap().label, "あa");
+        }
+        assert_eq!(l12.find_key("enter").unwrap().rect, l12_en.find_key("enter").unwrap().rect);
         assert_eq!(l12.find_key("enter").unwrap().rect, lqw.find_key("enter").unwrap().rect);
         // Verify ☆123 is full 1-cell width (0.20) with Emoji on long-press.
         let sym = l12.find_key("symbols").unwrap();
         assert!((sym.rect.w - 0.20).abs() < 1e-6);
         assert_eq!(sym.long_press, Some(KeyAction::OpenEmoji));
+        let sym_en = l12_en.find_key("symbols").unwrap();
+        assert!((sym_en.rect.w - 0.20).abs() < 1e-6);
+        assert_eq!(sym_en.long_press, Some(KeyAction::OpenEmoji));
     }
 
     #[test]
@@ -269,5 +278,43 @@ mod tests {
         assert_eq!(romaji_to_hiragana("torahime"), "とらひめ");
         assert_eq!(cycle_kana_modifier('つ'), Some('っ'));
         assert_eq!(cycle_kana_modifier('っ'), Some('づ'));
+    }
+
+    #[test]
+    fn test_fit_from_strokes_auto_calibrates_center_and_rotation() {
+        let l12 = default_12key_layout();
+        let ka = l12.find_key("ka").unwrap();
+        let cx = ka.rect.cx();
+        let cy = ka.rect.cy();
+        // User consistently hits slightly right-down (+0.03, +0.02) and twists flicks by +0.3 rad.
+        let rot = 0.30f32;
+        let rot_vec = |dx: f32, dy: f32| -> (f32, f32) {
+            let (s, c) = rot.sin_cos();
+            (dx * c - dy * s, dx * s + dy * c)
+        };
+        let (dx_u, dy_u) = rot_vec(0.0, -0.09);
+        let (dx_r, dy_r) = rot_vec(0.09, 0.0);
+        let (dx_l, dy_l) = rot_vec(-0.09, 0.0);
+        let (dx_d, dy_d) = rot_vec(0.0, 0.09);
+        let strokes = vec![
+            CalibrationStroke { expected_key_id: "ka".into(), expected_dir: FlickDirection::Center, touch_x: cx + 0.03, touch_y: cy + 0.02, dx: 0.005, dy: 0.004 },
+            CalibrationStroke { expected_key_id: "ka".into(), expected_dir: FlickDirection::Up, touch_x: cx + 0.032, touch_y: cy + 0.018, dx: dx_u, dy: dy_u },
+            CalibrationStroke { expected_key_id: "ka".into(), expected_dir: FlickDirection::Right, touch_x: cx + 0.028, touch_y: cy + 0.022, dx: dx_r, dy: dy_r },
+            CalibrationStroke { expected_key_id: "ka".into(), expected_dir: FlickDirection::Left, touch_x: cx + 0.03, touch_y: cy + 0.02, dx: dx_l, dy: dy_l },
+            CalibrationStroke { expected_key_id: "ka".into(), expected_dir: FlickDirection::Down, touch_x: cx + 0.03, touch_y: cy + 0.02, dx: dx_d, dy: dy_d },
+        ];
+        let prof = DistortionProfile::fit_from_strokes(&l12, &strokes);
+        let fitted = prof.get_or_default("ka");
+        assert!((fitted.center_offset[0] - 0.03).abs() < 0.005, "ox={}", fitted.center_offset[0]);
+        assert!((fitted.center_offset[1] - 0.02).abs() < 0.005, "oy={}", fitted.center_offset[1]);
+        assert!((fitted.rotation_rad - rot).abs() < 0.05, "rot={}", fitted.rotation_rad);
+        // Locked globe key must stay unshifted.
+        assert_eq!(prof.per_key.get("globe"), None);
+        // Unmeasured char key receives IDW interpolated offset/rotation.
+        let sa = prof.get_or_default("sa");
+        assert!(sa.center_offset[0] > 0.01 && sa.rotation_rad > 0.1);
+        // Convex hull polygons produced cleanly.
+        let polys = prof.compute_key_polygons(&l12, 30, 20);
+        assert!(polys.iter().all(|p| p.vertices.len() >= 3));
     }
 }

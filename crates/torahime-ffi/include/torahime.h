@@ -39,6 +39,7 @@ int32_t torahime_set_layout_json(ToraHimeHandle* handle, const char* kind_utf8, 
 char* torahime_get_distortion_json(ToraHimeHandle* handle);
 int32_t torahime_set_distortion_json(ToraHimeHandle* handle, const char* dist_json);
 char* torahime_reset_distortion(ToraHimeHandle* handle);
+char* torahime_fit_distortion_from_strokes_json(ToraHimeHandle* handle, const char* strokes_json);
 int32_t torahime_resolve_12key_flick_dir(ToraHimeHandle* handle, const char* key_id_utf8, float dx, float dy);
 char* torahime_get_distortion_polygons_json(ToraHimeHandle* handle, int32_t grid_w, int32_t grid_h);
 char* torahime_decode_glide_json(ToraHimeHandle* handle, const char* points_json);

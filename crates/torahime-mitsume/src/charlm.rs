@@ -85,12 +85,9 @@ impl MitsumeCharLm {
             }
             (cut + n_tail, full)
         };
-        let emb_head = PackedWeight::from_safetensors_f16(
-            emb_rows,
-            d,
-            torahime_tensor::DType::F32,
-            bytemuck_f32_as_bytes(&emb_f32),
-        )?;
+        let emb_head = PackedWeight::Q8(torahime_tensor::Q8Matrix::from_f32_row_major(
+            emb_rows, d, &emb_f32,
+        ));
 
         let norm_w = st.read_f32_vec(&format!("{prefix}.norm.weight"))?.1;
         let norm_b = st.get(&format!("{prefix}.norm.bias")).map(|m| {
@@ -146,14 +143,14 @@ impl MitsumeCharLm {
             };
 
             let (qkv_meta, qkv_bytes) = st.tensor_bytes(&format!("{attn_p}.qkv.weight"))?;
-            let qkv = PackedWeight::from_safetensors_f16(
+            let qkv = PackedWeight::from_safetensors_q8(
                 qkv_meta.shape[0],
                 qkv_meta.shape[1],
                 qkv_meta.dtype,
                 qkv_bytes,
             )?;
             let (proj_meta, proj_bytes) = st.tensor_bytes(&format!("{attn_p}.proj.weight"))?;
-            let proj = PackedWeight::from_safetensors_f16(
+            let proj = PackedWeight::from_safetensors_q8(
                 proj_meta.shape[0],
                 proj_meta.shape[1],
                 proj_meta.dtype,
@@ -166,17 +163,17 @@ impl MitsumeCharLm {
                 let (um, ub) = st.tensor_bytes(&format!("{ffn_p}.fc_up.weight"))?;
                 let (dm, db) = st.tensor_bytes(&format!("{ffn_p}.fc_down.weight"))?;
                 (
-                    Some(PackedWeight::from_safetensors_f16(gm.shape[0], gm.shape[1], gm.dtype, gb)?),
-                    PackedWeight::from_safetensors_f16(um.shape[0], um.shape[1], um.dtype, ub)?,
-                    PackedWeight::from_safetensors_f16(dm.shape[0], dm.shape[1], dm.dtype, db)?,
+                    Some(PackedWeight::from_safetensors_q8(gm.shape[0], gm.shape[1], gm.dtype, gb)?),
+                    PackedWeight::from_safetensors_q8(um.shape[0], um.shape[1], um.dtype, ub)?,
+                    PackedWeight::from_safetensors_q8(dm.shape[0], dm.shape[1], dm.dtype, db)?,
                 )
             } else {
                 let (u_m, u_b) = st.tensor_bytes(&format!("{ffn_p}.fc1.weight"))?;
                 let (d_m, d_b) = st.tensor_bytes(&format!("{ffn_p}.fc2.weight"))?;
                 (
                     None,
-                    PackedWeight::from_safetensors_f16(u_m.shape[0], u_m.shape[1], u_m.dtype, u_b)?,
-                    PackedWeight::from_safetensors_f16(d_m.shape[0], d_m.shape[1], d_m.dtype, d_b)?,
+                    PackedWeight::from_safetensors_q8(u_m.shape[0], u_m.shape[1], u_m.dtype, u_b)?,
+                    PackedWeight::from_safetensors_q8(d_m.shape[0], d_m.shape[1], d_m.dtype, d_b)?,
                 )
             };
 
@@ -508,9 +505,4 @@ impl MitsumeCharLm {
         self.apply_norm(&x, &self.norm_w, self.norm_b.as_deref(), &mut out_norm);
         out_norm
     }
-}
-
-fn bytemuck_f32_as_bytes(s: &[f32]) -> &[u8] {
-    // SAFETY: plain f32 slice viewed as immutable bytes for conversion helper.
-    unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u8, s.len() * 4) }
 }

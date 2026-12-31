@@ -1,19 +1,43 @@
 use std::panic::catch_unwind;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jfloat, jint, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use torahime_core::{EngineMode, ToraHimeEngine};
-use torahime_layout::{DistortionProfile, KeyboardLayoutSpec, TouchPoint};
+use torahime_layout::{
+    CalibrationStroke, DistortionProfile, FlickDirection, KeyboardLayoutSpec, LayoutManager,
+    TouchPoint,
+};
 
 static ENGINE: OnceLock<Mutex<ToraHimeEngine>> = OnceLock::new();
+static LAYOUT_STATE: OnceLock<RwLock<LayoutManager>> = OnceLock::new();
 
 fn with_engine<R>(default: R, f: impl FnOnce(&mut ToraHimeEngine) -> R) -> R {
     let lock = ENGINE.get_or_init(|| Mutex::new(ToraHimeEngine::new_fallback()));
     catch_unwind(std::panic::AssertUnwindSafe(|| {
         lock.lock().ok().map(|mut guard| f(&mut guard))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(default)
+}
+
+fn with_layout_read<R>(default: R, f: impl FnOnce(&LayoutManager) -> R) -> R {
+    let lock = LAYOUT_STATE.get_or_init(|| RwLock::new(LayoutManager::default()));
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lock.read().ok().map(|guard| f(&guard))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(default)
+}
+
+fn with_layout_write<R>(default: R, f: impl FnOnce(&mut LayoutManager) -> R) -> R {
+    let lock = LAYOUT_STATE.get_or_init(|| RwLock::new(LayoutManager::default()));
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lock.write().ok().map(|mut guard| f(&mut guard))
     }))
     .ok()
     .flatten()
@@ -36,6 +60,7 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_init
     _class: JClass,
 ) -> jboolean {
     let _ = ENGINE.get_or_init(|| Mutex::new(ToraHimeEngine::new_fallback()));
+    let _ = LAYOUT_STATE.get_or_init(|| RwLock::new(LayoutManager::default()));
     JNI_TRUE
 }
 
@@ -94,12 +119,13 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getS
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
+    let adaptive = with_layout_read(true, |lay| lay.distortion_12key.adaptive_enabled);
     let out = with_engine("{}".to_string(), |eng| {
         serde_json::json!({
             "mode": eng.mode,
             "mitsume_loaded": eng.is_mitsume_loaded(),
             "nagamochi_loaded": eng.is_nagamochi_loaded(),
-            "adaptive_12key": eng.layouts.distortion_12key.adaptive_enabled,
+            "adaptive_12key": adaptive,
         })
         .to_string()
     });
@@ -133,6 +159,20 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appe
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendKanaFast(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jstring {
+    let t = jstr_in(&mut env, &text);
+    let out = with_engine("{}".to_string(), |eng| {
+        eng.append_kana(&t);
+        serde_json::to_string(&eng.convert_live_fast()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendRomaji(
     mut env: JNIEnv,
     _class: JClass,
@@ -142,6 +182,20 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appe
     let out = with_engine("{}".to_string(), |eng| {
         eng.append_romaji(&c);
         serde_json::to_string(&eng.convert_live()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_appendRomajiFast(
+    mut env: JNIEnv,
+    _class: JClass,
+    ch: JString,
+) -> jstring {
+    let c = jstr_in(&mut env, &ch);
+    let out = with_engine("{}".to_string(), |eng| {
+        eng.append_romaji(&c);
+        serde_json::to_string(&eng.convert_live_fast()).unwrap_or_else(|_| "{}".into())
     });
     jstr_out(&mut env, out)
 }
@@ -159,6 +213,18 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_back
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_backspaceFast(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        eng.backspace();
+        serde_json::to_string(&eng.convert_live_fast()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_cycleModifier(
     mut env: JNIEnv,
     _class: JClass,
@@ -166,6 +232,29 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_cycl
     let out = with_engine("{}".to_string(), |eng| {
         eng.apply_modifier_cycle();
         serde_json::to_string(&eng.convert_live()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_cycleModifierFast(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        eng.apply_modifier_cycle();
+        serde_json::to_string(&eng.convert_live_fast()).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_refineLive(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        serde_json::to_string(&eng.refine_live_nagamochi()).unwrap_or_else(|_| "{}".into())
     });
     jstr_out(&mut env, out)
 }
@@ -260,13 +349,13 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getL
     kind: JString,
 ) -> jstring {
     let k = jstr_in(&mut env, &kind);
-    let out = with_engine("{}".to_string(), |eng| {
-        let lay = if k == "qwerty" {
-            &eng.layouts.qwerty
+    let out = with_layout_read("{}".to_string(), |lay| {
+        let spec = if k == "qwerty" {
+            &lay.qwerty
         } else {
-            &eng.layouts.twelve_key
+            &lay.twelve_key
         };
-        lay.to_json_pretty().unwrap_or_else(|_| "{}".into())
+        spec.to_json_pretty().unwrap_or_else(|_| "{}".into())
     });
     jstr_out(&mut env, out)
 }
@@ -280,14 +369,14 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setL
 ) -> jboolean {
     let k = jstr_in(&mut env, &kind);
     let j = jstr_in(&mut env, &json);
-    with_engine(JNI_FALSE, |eng| {
+    with_layout_write(JNI_FALSE, |lay| {
         let Ok(spec) = KeyboardLayoutSpec::from_json(&j) else {
             return JNI_FALSE;
         };
         if k == "qwerty" {
-            eng.layouts.set_qwerty_layout(spec);
+            lay.set_qwerty_layout(spec);
         } else {
-            eng.layouts.set_12key_layout(spec);
+            lay.set_12key_layout(spec);
         }
         JNI_TRUE
     })
@@ -300,10 +389,9 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_reso
     x: jfloat,
     y: jfloat,
 ) -> jstring {
-    let out = with_engine(String::new(), |eng| {
-        eng.layouts
-            .distortion_12key
-            .resolve_touch_key(&eng.layouts.twelve_key, x, y)
+    let out = with_layout_read(String::new(), |lay| {
+        lay.distortion_12key
+            .resolve_touch_key(&lay.twelve_key, x, y)
             .unwrap_or("")
             .to_string()
     });
@@ -321,8 +409,31 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_hand
     dy: jfloat,
 ) -> jstring {
     let kid = jstr_in(&mut env, &key_id);
-    let out = with_engine("null".to_string(), |eng| {
-        let act = eng.handle_12key_touch(&kid, tx, ty, dx, dy);
+    let out = with_layout_write("null".to_string(), |lay| {
+        let dir = lay.distortion_12key.resolve_flick_direction(&kid, dx, dy);
+        let Some(key) = lay.twelve_key.find_key(&kid) else {
+            return "null".to_string();
+        };
+        let act = if let Some(ref fm) = key.flick {
+            fm.get(dir)
+                .cloned()
+                .or_else(|| if dir == FlickDirection::Center { Some(key.tap.clone()) } else { None })
+        } else if dir == FlickDirection::Center {
+            Some(key.tap.clone())
+        } else {
+            None
+        };
+        if act.is_some() {
+            lay.distortion_12key.record_confirmed_stroke(
+                &lay.twelve_key,
+                &kid,
+                tx,
+                ty,
+                dir,
+                dx,
+                dy,
+            );
+        }
         serde_json::to_string(&act).unwrap_or_else(|_| "null".into())
     });
     jstr_out(&mut env, out)
@@ -333,8 +444,8 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getD
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    let out = with_engine("{}".to_string(), |eng| {
-        eng.layouts.distortion_12key.to_json_pretty().unwrap_or_else(|_| "{}".into())
+    let out = with_layout_read("{}".to_string(), |lay| {
+        lay.distortion_12key.to_json_pretty().unwrap_or_else(|_| "{}".into())
     });
     jstr_out(&mut env, out)
 }
@@ -346,11 +457,11 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setD
     json: JString,
 ) -> jboolean {
     let j = jstr_in(&mut env, &json);
-    with_engine(JNI_FALSE, |eng| {
+    with_layout_write(JNI_FALSE, |lay| {
         let Ok(prof) = DistortionProfile::from_json(&j) else {
             return JNI_FALSE;
         };
-        eng.layouts.distortion_12key = prof;
+        lay.distortion_12key = prof;
         JNI_TRUE
     })
 }
@@ -362,13 +473,33 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getD
     grid_w: jint,
     grid_h: jint,
 ) -> jstring {
-    let out = with_engine("[]".to_string(), |eng| {
-        let p = eng.layouts.distortion_12key.compute_key_polygons(
-            &eng.layouts.twelve_key,
+    let out = with_layout_read("[]".to_string(), |lay| {
+        let p = lay.distortion_12key.compute_key_polygons(
+            &lay.twelve_key,
             grid_w.max(10) as usize,
             grid_h.max(8) as usize,
         );
         serde_json::to_string(&p).unwrap_or_else(|_| "[]".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_fitDistortionFromStrokesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    strokes_json: JString,
+) -> jstring {
+    let sj = jstr_in(&mut env, &strokes_json);
+    let out = with_layout_write("{}".to_string(), |lay| {
+        let Ok(strokes) = serde_json::from_str::<Vec<CalibrationStroke>>(&sj) else {
+            return "{}".to_string();
+        };
+        let mut prof = DistortionProfile::fit_from_strokes(&lay.twelve_key, &strokes);
+        prof.adaptive_enabled = lay.distortion_12key.adaptive_enabled;
+        let json = prof.to_json_pretty().unwrap_or_else(|_| "{}".into());
+        lay.distortion_12key = prof;
+        json
     });
     jstr_out(&mut env, out)
 }
@@ -380,12 +511,13 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_deco
     points_json: JString,
 ) -> jstring {
     let pj = jstr_in(&mut env, &points_json);
+    let Ok(pts) = serde_json::from_str::<Vec<TouchPoint>>(&pj) else {
+        return jstr_out(&mut env, "{}".to_string());
+    };
+    let glide = with_layout_read(Vec::new(), |lay| lay.glide.decode(&pts, 6));
     let out = with_engine("{}".to_string(), |eng| {
-        let Ok(pts) = serde_json::from_str::<Vec<TouchPoint>>(&pj) else {
-            return "{}".to_string();
-        };
-        let glide = eng.handle_glide(&pts);
-        let state = eng.convert_live();
+        eng.apply_glide_candidates(&glide);
+        let state = eng.convert_live_fast();
         serde_json::json!({
             "glide_candidates": glide,
             "state": state,
@@ -404,12 +536,12 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_reso
     dy: jfloat,
 ) -> jint {
     let kid = jstr_in(&mut env, &key_id);
-    with_engine(0, |eng| match eng.resolve_12key_flick_dir(&kid, dx, dy) {
-        torahime_layout::FlickDirection::Center => 0,
-        torahime_layout::FlickDirection::Left => 1,
-        torahime_layout::FlickDirection::Up => 2,
-        torahime_layout::FlickDirection::Right => 3,
-        torahime_layout::FlickDirection::Down => 4,
+    with_layout_read(0, |lay| match lay.distortion_12key.resolve_flick_direction(&kid, dx, dy) {
+        FlickDirection::Center => 0,
+        FlickDirection::Left => 1,
+        FlickDirection::Up => 2,
+        FlickDirection::Right => 3,
+        FlickDirection::Down => 4,
     })
 }
 
@@ -429,10 +561,9 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_rese
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    let out = with_engine("{}".to_string(), |eng| {
-        eng.layouts.distortion_12key = DistortionProfile::new(&eng.layouts.twelve_key.id);
-        eng.layouts
-            .distortion_12key
+    let out = with_layout_write("{}".to_string(), |lay| {
+        lay.distortion_12key = DistortionProfile::new(&lay.twelve_key.id);
+        lay.distortion_12key
             .to_json_pretty()
             .unwrap_or_else(|_| "{}".into())
     });

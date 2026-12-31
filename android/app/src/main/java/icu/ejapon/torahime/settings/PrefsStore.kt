@@ -27,7 +27,7 @@ class PrefsStore(private val context: Context) {
         set(value) = prefs.edit().putString(KEY_DISTORTION, value).apply()
 
     var showWarpedKeycaps: Boolean
-        get() = prefs.getBoolean(KEY_SHOW_WARPED, false)
+        get() = prefs.getBoolean(KEY_SHOW_WARPED, true)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_WARPED, value).apply()
 
     var incognitoMode: Boolean
@@ -37,6 +37,10 @@ class PrefsStore(private val context: Context) {
     fun load12KeyLayoutJson(): String {
         custom12KeyLayoutJson?.let { return it }
         return context.assets.open("layouts/default_12key.json").bufferedReader().use { it.readText() }
+    }
+
+    fun load12KeyEnLayoutJson(): String {
+        return context.assets.open("layouts/default_12key_en.json").bufferedReader().use { it.readText() }
     }
 
     fun loadQwertyLayoutJson(): String {

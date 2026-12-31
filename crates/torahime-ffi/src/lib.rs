@@ -397,3 +397,21 @@ pub unsafe extern "C" fn torahime_resolve_12key_flick_dir(
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn torahime_fit_distortion_from_strokes_json(
+    handle: *mut ToraHimeHandle,
+    strokes_json: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("{}".into());
+    }
+    let Ok(strokes) = serde_json::from_str::<Vec<torahime_layout::CalibrationStroke>>(cstr_to_str(strokes_json)) else {
+        return to_c_string("{}".into());
+    };
+    let h = &mut *handle;
+    let prof = DistortionProfile::fit_from_strokes(&h.engine.layouts.twelve_key, &strokes);
+    let json = prof.to_json_pretty().unwrap_or_else(|_| "{}".into());
+    h.engine.layouts.distortion_12key = prof;
+    to_c_string(json)
+}
+

@@ -2,6 +2,7 @@ package icu.ejapon.torahime.settings
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.CornerPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -10,6 +11,7 @@ import android.view.View
 import androidx.core.content.ContextCompat
 import icu.ejapon.torahime.R
 import icu.ejapon.torahime.model.KeyPolygon
+import icu.ejapon.torahime.model.KeyRole
 import icu.ejapon.torahime.model.KeySpec
 import icu.ejapon.torahime.model.KeyboardLayoutSpec
 import org.json.JSONArray
@@ -38,17 +40,19 @@ data class KeyDistortionData(
 )
 
 /**
- * Interactive 12-key shape & flick-direction distortion calibrator.
- * - Renders live Power-Voronoi warped cell polygons from the Rust engine.
- * - Tap a key to select it; drag inside the key body to shift its effective center (`center_offset`).
- * - Drag any of the 4 circular angle handles on the selected key to twist/skew flick sector boundaries.
+ * Interactive 12-key warped-shape & flick-direction distortion preview/fine-tuner.
+ * - Renders convex-hull outer key borders inset slightly toward each cell centroid, plus tilted labels
+ *   matching the live keyboard (`Flick12KeyView`).
+ * - Tap a key to select it; drag inside the key body to shift center offset; drag orange handles to twist rays.
  */
 class DistortionCalibratorView(context: Context) : View(context) {
     var onSelectionChanged: ((keyId: String, dist: KeyDistortionData) -> Unit)? = null
     var onDistortionChanged: ((distortionJson: String) -> Unit)? = null
+    var interactiveEditEnabled: Boolean = true
 
     private var layoutSpec: KeyboardLayoutSpec? = null
     private var polygons: List<KeyPolygon> = emptyList()
+    private val polygonById = HashMap<String, KeyPolygon>()
     private var adaptiveEnabled: Boolean = true
     private var learningRate: Float = 0.08f
     private val perKey = LinkedHashMap<String, KeyDistortionData>()
@@ -60,25 +64,43 @@ class DistortionCalibratorView(context: Context) : View(context) {
     private enum class DragMode { NONE, CENTER, RAY }
 
     private val density = resources.displayMetrics.density
+    private val insetPx = 2.5f * density
+    private val cornerEffect = CornerPathEffect(7f * density)
+    private val reusablePath = Path()
+    private val reusableRect = RectF()
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_bg)
     }
     private val cellFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_bg)
+        pathEffect = cornerEffect
+    }
+    private val fnFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_fn_bg)
+        pathEffect = cornerEffect
     }
     private val selectedFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_accent_bg)
+        pathEffect = cornerEffect
     }
     private val cellStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+        strokeWidth = 1.4f * density
         color = ContextCompat.getColor(context, R.color.th_divider)
-        alpha = 180
+        alpha = 155
+        pathEffect = cornerEffect
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_fg)
         textAlign = Paint.Align.CENTER
-        textSize = 14f * density
+        textSize = 15f * density
+    }
+    private val subtleRayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.0f * density
+        color = 0xFFE65100.toInt()
+        alpha = 70
     }
     private val rayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -96,18 +118,26 @@ class DistortionCalibratorView(context: Context) : View(context) {
 
     fun bind(layout: KeyboardLayoutSpec, distJson: String, warpedPolygons: List<KeyPolygon>) {
         layoutSpec = layout
-        polygons = warpedPolygons
+        setPolygonsInternal(warpedPolygons)
         loadDistortionJson(distJson)
         if (layout.findKey(selectedKeyId) == null) {
-            selectedKeyId = layout.keys.firstOrNull()?.id ?: ""
+            selectedKeyId = layout.keys.firstOrNull { it.role == KeyRole.CHARACTER }?.id
+                ?: layout.keys.firstOrNull()?.id
+                ?: ""
         }
         invalidate()
         getDistortion(selectedKeyId).let { onSelectionChanged?.invoke(selectedKeyId, it) }
     }
 
     fun updatePolygons(warpedPolygons: List<KeyPolygon>) {
-        polygons = warpedPolygons
+        setPolygonsInternal(warpedPolygons)
         invalidate()
+    }
+
+    private fun setPolygonsInternal(warpedPolygons: List<KeyPolygon>) {
+        polygons = warpedPolygons
+        polygonById.clear()
+        for (p in warpedPolygons) polygonById[p.keyId] = p
     }
 
     fun setAdaptive(enabled: Boolean) {
@@ -120,6 +150,13 @@ class DistortionCalibratorView(context: Context) : View(context) {
     fun getSelectedKeyId(): String = selectedKeyId
 
     fun getSelectedDistortion(): KeyDistortionData = getDistortion(selectedKeyId)
+
+    fun resetSelectedKey() {
+        if (perKey.remove(selectedKeyId) != null) {
+            emitJson()
+            invalidate()
+        }
+    }
 
     fun updateSelectedDistortion(mutator: (KeyDistortionData) -> Unit) {
         val d = getOrCreate(selectedKeyId)
@@ -205,43 +242,84 @@ class DistortionCalibratorView(context: Context) : View(context) {
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
+        canvas.drawRoundRect(0f, 0f, w, h, 10f * density, 10f * density, bgPaint)
         val spec = layoutSpec ?: return
-
-        if (polygons.isNotEmpty()) {
-            val path = Path()
-            for (poly in polygons) {
-                if (poly.points.size < 3) continue
-                path.reset()
-                path.moveTo(poly.points[0].first * w, poly.points[0].second * h)
-                for (i in 1 until poly.points.size) {
-                    path.lineTo(poly.points[i].first * w, poly.points[i].second * h)
-                }
-                path.close()
-                canvas.drawPath(path, if (poly.keyId == selectedKeyId) selectedFillPaint else cellFillPaint)
-                canvas.drawPath(path, cellStrokePaint)
-            }
-        } else {
-            val rf = RectF()
-            for (k in spec.keys) {
-                rf.set(k.rect.x * w, k.rect.y * h, (k.rect.x + k.rect.w) * w, (k.rect.y + k.rect.h) * h)
-                canvas.drawRect(rf, if (k.id == selectedKeyId) selectedFillPaint else cellFillPaint)
-                canvas.drawRect(rf, cellStrokePaint)
-            }
-        }
 
         val fm = labelPaint.fontMetrics
         for (k in spec.keys) {
+            val isSel = interactiveEditEnabled && k.id == selectedKeyId
+            val poly = polygonById[k.id]?.takeIf { it.vertices.size >= 3 }
+            val fillPaint = when {
+                isSel -> selectedFillPaint
+                k.role == KeyRole.CHARACTER -> cellFillPaint
+                else -> fnFillPaint
+            }
+
+            val cx: Float
+            val cy: Float
             val d = getDistortion(k.id)
-            val cx = (k.rect.cx + d.centerOffsetX) * w
-            val cy = (k.rect.cy + d.centerOffsetY) * h
+            if (poly != null && k.role == KeyRole.CHARACTER) {
+                val pcx = poly.centroid.first * w
+                val pcy = poly.centroid.second * h
+                reusablePath.reset()
+                for (i in poly.vertices.indices) {
+                    val vx = poly.vertices[i].first * w
+                    val vy = poly.vertices[i].second * h
+                    val dx = vx - pcx
+                    val dy = vy - pcy
+                    val dist = hypot(dx, dy).coerceAtLeast(1f)
+                    val shrink = (insetPx / dist).coerceAtMost(0.32f)
+                    val ix = vx - dx * shrink
+                    val iy = vy - dy * shrink
+                    if (i == 0) reusablePath.moveTo(ix, iy) else reusablePath.lineTo(ix, iy)
+                }
+                reusablePath.close()
+                canvas.drawPath(reusablePath, fillPaint)
+                canvas.drawPath(reusablePath, cellStrokePaint)
+                cx = pcx
+                cy = pcy
+            } else {
+                reusableRect.set(
+                    k.rect.x * w + insetPx,
+                    k.rect.y * h + insetPx,
+                    (k.rect.x + k.rect.w) * w - insetPx,
+                    (k.rect.y + k.rect.h) * h - insetPx
+                )
+                canvas.drawRoundRect(reusableRect, 6f * density, 6f * density, fillPaint)
+                canvas.drawRoundRect(reusableRect, 6f * density, 6f * density, cellStrokePaint)
+                cx = reusableRect.centerX()
+                cy = reusableRect.centerY()
+            }
+
+            // Faint flick boundary preview rays for warped character keys.
+            if (!isSel && k.role == KeyRole.CHARACTER && perKey.containsKey(k.id)) {
+                val miniLen = minOf(k.rect.w * w, k.rect.h * h) * 0.42f
+                for (i in 0 until 4) {
+                    val ang = d.flickBoundaries[i] + d.rotationRad
+                    canvas.drawLine(cx, cy, cx + cos(ang) * miniLen, cy + sin(ang) * miniLen, subtleRayPaint)
+                }
+            }
+
+            val rotDeg = if (k.role == KeyRole.CHARACTER) {
+                Math.toDegrees((poly?.rotationRad ?: d.rotationRad).toDouble()).toFloat()
+            } else 0f
+            if (rotDeg != 0f) {
+                canvas.save()
+                canvas.rotate(rotDeg, cx, cy)
+            }
+            labelPaint.textSize = if (k.label.length >= 3) 10.5f * density else 15f * density
             canvas.drawText(k.label, cx, cy - (fm.ascent + fm.descent) * 0.5f, labelPaint)
+            if (rotDeg != 0f) {
+                canvas.restore()
+            }
         }
 
+        if (!interactiveEditEnabled) return
         val sk = spec.findKey(selectedKeyId) ?: return
         val sd = getDistortion(sk.id)
-        val cx = (sk.rect.cx + sd.centerOffsetX) * w
-        val cy = (sk.rect.cy + sd.centerOffsetY) * h
+        val poly = polygonById[sk.id]
+        val cx = (poly?.centroid?.first ?: (sk.rect.cx + sd.centerOffsetX)) * w
+        val cy = (poly?.centroid?.second ?: (sk.rect.cy + sd.centerOffsetY)) * h
         val rayLen = minOf(w, h) * 0.24f
 
         canvas.drawCircle(cx, cy, sd.deadzoneRadius * h, deadzonePaint)
@@ -255,6 +333,7 @@ class DistortionCalibratorView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!interactiveEditEnabled) return false
         val spec = layoutSpec ?: return false
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
@@ -276,7 +355,7 @@ class DistortionCalibratorView(context: Context) : View(context) {
                         val angle = sd.flickBoundaries[i] + sd.rotationRad
                         val ex = cx + cos(angle) * rayLen
                         val ey = cy + sin(angle) * rayLen
-                        if (hypot(px - ex, py - ey) <= 18f * density) {
+                        if (hypot(px - ex, py - ey) <= 20f * density) {
                             dragMode = DragMode.RAY
                             activeRayIdx = i
                             return true

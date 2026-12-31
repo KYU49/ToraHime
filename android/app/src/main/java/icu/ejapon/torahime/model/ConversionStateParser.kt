@@ -153,13 +153,37 @@ object ConversionStateParser {
         val out = ArrayList<KeyPolygon>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
-            val ptsArr = o.optJSONArray("points") ?: JSONArray()
-            val pts = ArrayList<Pair<Float, Float>>(ptsArr.length())
-            for (j in 0 until ptsArr.length()) {
-                val p = ptsArr.getJSONArray(j)
-                pts.add(p.getDouble(0).toFloat() to p.getDouble(1).toFloat())
+            val vertsArr = o.optJSONArray("vertices") ?: o.optJSONArray("points") ?: JSONArray()
+            val verts = ArrayList<Pair<Float, Float>>(vertsArr.length())
+            for (j in 0 until vertsArr.length()) {
+                val p = vertsArr.getJSONArray(j)
+                verts.add(p.getDouble(0).toFloat() to p.getDouble(1).toFloat())
             }
-            out.add(KeyPolygon(o.optString("key_id"), pts))
+            val cArr = o.optJSONArray("centroid")
+            val centroid = if (cArr != null && cArr.length() >= 2) {
+                cArr.getDouble(0).toFloat() to cArr.getDouble(1).toFloat()
+            } else if (verts.isNotEmpty()) {
+                val sx = verts.sumOf { it.first.toDouble() }.toFloat() / verts.size
+                val sy = verts.sumOf { it.second.toDouble() }.toFloat() / verts.size
+                sx to sy
+            } else {
+                0f to 0f
+            }
+            val fbArr = o.optJSONArray("flick_boundaries")
+            val fb = if (fbArr != null && fbArr.length() == 4) {
+                FloatArray(4) { idx -> fbArr.optDouble(idx, 0.0).toFloat() }
+            } else {
+                floatArrayOf(0.785398f, 2.356194f, -2.356194f, -0.785398f)
+            }
+            out.add(
+                KeyPolygon(
+                    keyId = o.optString("key_id"),
+                    centroid = centroid,
+                    vertices = verts,
+                    flickBoundaries = fb,
+                    rotationRad = o.optDouble("rotation_rad", 0.0).toFloat()
+                )
+            )
         }
         return out
     }

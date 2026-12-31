@@ -39,6 +39,7 @@ fn main() {
         std::fs::create_dir_all(&out_dir).expect("failed to create layout export dir");
         let presets = [
             ("default_12key.json", torahime_layout::default_12key_layout()),
+            ("default_12key_en.json", torahime_layout::default_12key_en_layout()),
             ("default_qwerty.json", torahime_layout::default_qwerty_layout()),
             ("compact_qwerty.json", torahime_layout::compact_qwerty_layout()),
         ];

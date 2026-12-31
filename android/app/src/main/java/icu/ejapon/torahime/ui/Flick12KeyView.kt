@@ -2,6 +2,7 @@ package icu.ejapon.torahime.ui
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.CornerPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -12,36 +13,107 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.core.content.ContextCompat
 import icu.ejapon.torahime.R
+import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.FlickDirection
+import icu.ejapon.torahime.model.FlickMap
 import icu.ejapon.torahime.model.KeyAction
 import icu.ejapon.torahime.model.KeyPolygon
 import icu.ejapon.torahime.model.KeyRole
 import icu.ejapon.torahime.model.KeySpec
 import icu.ejapon.torahime.model.KeyboardLayoutSpec
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.min
 
 /**
- * Gboard-styled Japanese 12-key Flick keyboard driven declaratively by `KeyboardLayoutSpec` JSON
- * and Rust `DistortionProfile` (Power-Voronoi hit test + per-key warped flick sector boundaries).
+ * Shared renderer for the locked bottom-left `あa` key across 12-key JP, 12-key EN, and QWERTY.
+ * @param mode 0 = JP emphasized (`あ`), 1 = EN emphasized (`a`), 2 = balanced seamless JP/EN.
+ */
+internal fun Canvas.drawAaToggleLabel(
+    cx: Float,
+    cy: Float,
+    density: Float,
+    mode: Int,
+    activePaint: Paint,
+    mutedPaint: Paint
+) {
+    val activeSize = 19f * density
+    val mutedSize = 13f * density
+    val balancedSize = 15.5f * density
+
+    val jaPaint = if (mode == 1) mutedPaint else activePaint
+    val enPaint = if (mode == 0) mutedPaint else activePaint
+    jaPaint.textSize = when (mode) {
+        0 -> activeSize
+        1 -> mutedSize
+        else -> balancedSize
+    }
+    enPaint.textSize = when (mode) {
+        1 -> activeSize
+        0 -> mutedSize
+        else -> balancedSize
+    }
+    jaPaint.typeface = if (mode == 0 || mode == 2) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    enPaint.typeface = if (mode == 1 || mode == 2) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+
+    val jaW = jaPaint.measureText("あ")
+    val enW = enPaint.measureText("a")
+    val sep = 1.5f * density
+    val startX = cx - (jaW + sep + enW) * 0.5f
+
+    val jaFm = jaPaint.fontMetrics
+    val enFm = enPaint.fontMetrics
+    val jaBase = cy - (jaFm.ascent + jaFm.descent) * 0.5f
+    val enBase = cy - (enFm.ascent + enFm.descent) * 0.5f
+
+    val prevJaAlign = jaPaint.textAlign
+    val prevEnAlign = enPaint.textAlign
+    jaPaint.textAlign = Paint.Align.LEFT
+    enPaint.textAlign = Paint.Align.LEFT
+    drawText("あ", startX, jaBase, jaPaint)
+    drawText("a", startX + jaW + sep, enBase, enPaint)
+    jaPaint.textAlign = prevJaAlign
+    enPaint.textAlign = prevEnAlign
+}
+
+/**
+ * Hardware-accelerated Gboard-styled Japanese/English 12-key Flick keyboard driven declaratively
+ * by `KeyboardLayoutSpec` JSON and Rust `DistortionProfile`.
  *
  * Key invariants:
- * - Bottom-left `🌐` sits at locked rect `(0.00..0.20, 0.75..1.00)` identically to `QwertyGlideView`.
+ * - Bottom-left `あa` sits at locked rect `(0.00..0.20, 0.75..1.00)` identically to `QwertyGlideView`.
+ * - Tap `あa` toggles JP ↔ EN; long-press `あa` switches to QWERTY.
  * - `☆123` is full 1-cell width (20%): tap opens Symbols, long-press opens Emoji.
- * - Empty flick slots freely display & trigger user-assigned custom actions.
+ * - When `showWarpedOverlay` is true, outer key borders deform to the calibrated Power-Voronoi convex hull
+ *   and character labels/flick petals tilt to match `rotationRad`.
  */
 class Flick12KeyView(context: Context) : View(context) {
     var onKeyAction: ((KeyAction) -> Unit)? = null
     var onLongPressAction: ((KeyAction) -> Unit)? = null
     var onDistortionUpdated: (() -> Unit)? = null
+    var onRawStroke: ((keyId: String, tx: Float, ty: Float, dx: Float, dy: Float) -> Unit)? = null
+
+    var captureOnlyForCalibration: Boolean = false
+    var isEnglishMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var showWarpedOverlay: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
 
     private var layoutSpec: KeyboardLayoutSpec? = null
     private var warpedPolygons: List<KeyPolygon> = emptyList()
-    var showWarpedOverlay: Boolean = false
-        set(value) {
-            field = value
-            invalidate()
-        }
+    private val polygonById = HashMap<String, KeyPolygon>()
 
     private var activeKey: KeySpec? = null
     private var activeDir: FlickDirection = FlickDirection.CENTER
@@ -52,6 +124,7 @@ class Flick12KeyView(context: Context) : View(context) {
 
     private val handler = Handler(Looper.getMainLooper())
     private val longPressRunnable = Runnable {
+        if (captureOnlyForCalibration) return@Runnable
         val k = activeKey ?: return@Runnable
         val lp = k.longPress ?: return@Runnable
         if (activeDir == FlickDirection.CENTER) {
@@ -65,6 +138,7 @@ class Flick12KeyView(context: Context) : View(context) {
     }
     private val repeatBackspaceRunnable = object : Runnable {
         override fun run() {
+            if (captureOnlyForCalibration) return
             val k = activeKey
             if (k != null && k.tap.type == "backspace") {
                 onKeyAction?.invoke(KeyAction("backspace"))
@@ -76,6 +150,9 @@ class Flick12KeyView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val gap = 3.5f * density
     private val corner = 8f * density
+    private val insetPx = 2.5f * density
+    private val reusableRect = RectF()
+    private val reusablePath = Path()
 
     private val bgColor = ContextCompat.getColor(context, R.color.th_bg)
     private val keyBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -92,10 +169,12 @@ class Flick12KeyView(context: Context) : View(context) {
     }
     private val warpStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.3f * density
+        strokeWidth = 1.25f * density
         color = ContextCompat.getColor(context, R.color.th_divider)
-        alpha = 110
+        alpha = 115
+        pathEffect = CornerPathEffect(8f * density)
     }
+    private val warpedFillCornerEffect = CornerPathEffect(8f * density)
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_fg)
         textAlign = Paint.Align.CENTER
@@ -107,14 +186,21 @@ class Flick12KeyView(context: Context) : View(context) {
         textSize = 18f * density
         typeface = Typeface.DEFAULT_BOLD
     }
+    private val mutedAaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_sub)
+        textAlign = Paint.Align.CENTER
+        textSize = 13f * density
+    }
     private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
         textAlign = Paint.Align.CENTER
         textSize = 9.5f * density
     }
+    private val popupShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x26000000
+    }
     private val popupPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_popup_bg)
-        setShadowLayer(6f * density, 0f, 2f * density, 0x44000000)
     }
     private val popupHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_accent_bg)
@@ -125,19 +211,23 @@ class Flick12KeyView(context: Context) : View(context) {
         textSize = 19f * density
     }
 
-    init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-    }
-
-    fun setLayout(spec: KeyboardLayoutSpec, polygons: List<KeyPolygon> = emptyList()) {
+    fun setLayout(spec: KeyboardLayoutSpec, polygons: List<KeyPolygon> = warpedPolygons) {
         layoutSpec = spec
-        warpedPolygons = polygons
+        setPolygonsInternal(polygons)
         invalidate()
     }
 
     fun updatePolygons(polygons: List<KeyPolygon>) {
-        warpedPolygons = polygons
+        setPolygonsInternal(polygons)
         invalidate()
+    }
+
+    private fun setPolygonsInternal(polygons: List<KeyPolygon>) {
+        warpedPolygons = polygons
+        polygonById.clear()
+        for (p in polygons) {
+            polygonById[p.keyId] = p
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -146,69 +236,113 @@ class Flick12KeyView(context: Context) : View(context) {
         val spec = layoutSpec ?: return
         val w = width.toFloat()
         val h = height.toFloat()
-        val r = RectF()
 
         for (k in spec.keys) {
-            r.set(
-                k.rect.x * w + gap,
-                k.rect.y * h + gap,
-                (k.rect.x + k.rect.w) * w - gap,
-                (k.rect.y + k.rect.h) * h - gap
-            )
             val isPressed = activeKey?.id == k.id
-            val paint = when {
+            val fillPaint = when {
                 isPressed -> pressedPaint
                 k.role == KeyRole.PRIMARY_ACTION -> accentBgPaint
                 k.role == KeyRole.CHARACTER -> keyBgPaint
                 else -> fnBgPaint
             }
-            val keyCorner = if (k.role == KeyRole.GLOBE) min(corner * 1.4f, r.height() * 0.35f) else corner
-            canvas.drawRoundRect(r, keyCorner, keyCorner, paint)
 
-            val cx = r.centerX()
-            val cy = r.centerY()
+            // Use exact warped polygon when enabled and the key is actually distorted.
+            val poly = if (showWarpedOverlay && k.role == KeyRole.CHARACTER && !isEnglishMode) {
+                polygonById[k.id]?.takeIf {
+                    it.vertices.size >= 3 && (
+                        kotlin.math.abs(it.rotationRad) > 0.01f ||
+                            hypot(it.centroid.first - k.rect.cx, it.centroid.second - k.rect.cy) > 0.004f ||
+                            it.vertices.size != 4
+                        )
+                }
+            } else null
+
+            val cx: Float
+            val cy: Float
+            val rotDeg: Float
+            val cellBottom: Float
+            if (poly != null) {
+                val pcx = poly.centroid.first * w
+                val pcy = poly.centroid.second * h
+                reusablePath.reset()
+                for (i in poly.vertices.indices) {
+                    val vx = poly.vertices[i].first * w
+                    val vy = poly.vertices[i].second * h
+                    val dx = vx - pcx
+                    val dy = vy - pcy
+                    val d = hypot(dx, dy).coerceAtLeast(1f)
+                    val shrink = (insetPx / d).coerceAtMost(0.32f)
+                    val ix = vx - dx * shrink
+                    val iy = vy - dy * shrink
+                    if (i == 0) reusablePath.moveTo(ix, iy) else reusablePath.lineTo(ix, iy)
+                }
+                reusablePath.close()
+
+                val prevEffect = fillPaint.pathEffect
+                fillPaint.pathEffect = warpedFillCornerEffect
+                canvas.drawPath(reusablePath, fillPaint)
+                fillPaint.pathEffect = prevEffect
+                canvas.drawPath(reusablePath, warpStrokePaint)
+
+                cx = pcx
+                cy = pcy
+                rotDeg = Math.toDegrees(poly.rotationRad.toDouble()).toFloat()
+                cellBottom = (k.rect.y + k.rect.h) * h - gap
+            } else {
+                reusableRect.set(
+                    k.rect.x * w + gap,
+                    k.rect.y * h + gap,
+                    (k.rect.x + k.rect.w) * w - gap,
+                    (k.rect.y + k.rect.h) * h - gap
+                )
+                val keyCorner = if (k.role == KeyRole.GLOBE) min(corner * 1.4f, reusableRect.height() * 0.35f) else corner
+                canvas.drawRoundRect(reusableRect, keyCorner, keyCorner, fillPaint)
+                cx = reusableRect.centerX()
+                cy = reusableRect.centerY()
+                rotDeg = 0f
+                cellBottom = reusableRect.bottom
+            }
+
+            if (k.role == KeyRole.GLOBE) {
+                val mode = if (isEnglishMode) 1 else 0
+                canvas.drawAaToggleLabel(cx, cy, density, mode, accentLabelPaint, mutedAaPaint)
+                continue
+            }
+
             val tp = if (k.role == KeyRole.PRIMARY_ACTION) accentLabelPaint else labelPaint
             tp.textSize = when (k.role) {
-                KeyRole.GLOBE -> 20f * density
                 KeyRole.SYMBOLS -> 14f * density
                 KeyRole.FUNCTION -> 14f * density
                 KeyRole.PRIMARY_ACTION -> 16f * density
-                else -> 21f * density
+                KeyRole.CHARACTER -> if (k.label.length >= 3) 14.5f * density else 21f * density
+                else -> 16f * density
             }
             val fm = tp.fontMetrics
             val yOffset = if (!k.subLabel.isNullOrEmpty()) -5f * density else 0f
-            canvas.drawText(k.label, cx, cy - (fm.ascent + fm.descent) * 0.5f + yOffset, tp)
 
+            if (rotDeg != 0f) {
+                canvas.save()
+                canvas.rotate(rotDeg, cx, cy)
+            }
+            canvas.drawText(k.label, cx, cy - (fm.ascent + fm.descent) * 0.5f + yOffset, tp)
             if (!k.subLabel.isNullOrEmpty()) {
                 val sfm = subPaint.fontMetrics
                 canvas.drawText(
                     k.subLabel,
                     cx,
-                    r.bottom - 6f * density - sfm.descent,
+                    (if (poly != null) cy + k.rect.h * h * 0.36f else cellBottom - 6f * density) - sfm.descent,
                     subPaint
                 )
             }
-        }
-
-        // Optional visual Power-Voronoi warped cell boundaries.
-        if (showWarpedOverlay && warpedPolygons.isNotEmpty()) {
-            val path = Path()
-            for (poly in warpedPolygons) {
-                if (poly.points.size < 3) continue
-                path.reset()
-                path.moveTo(poly.points[0].first * w, poly.points[0].second * h)
-                for (i in 1 until poly.points.size) {
-                    path.lineTo(poly.points[i].first * w, poly.points[i].second * h)
-                }
-                path.close()
-                canvas.drawPath(path, warpStrokePaint)
+            if (rotDeg != 0f) {
+                canvas.restore()
             }
         }
 
-        // Draw 5-way Gboard flick flower popup around active key (including user-assigned custom empty slots).
+        // Draw 5-way Gboard flick flower popup around active key (rotated to match calibrated twist).
         val ak = activeKey
         val fm = ak?.flick
-        if (ak != null && fm != null && !longPressFired) {
+        if (ak != null && fm != null && !longPressFired && !captureOnlyForCalibration) {
             drawFlickPetalPopup(canvas, ak, fm, w, h)
         }
     }
@@ -216,21 +350,32 @@ class Flick12KeyView(context: Context) : View(context) {
     private fun drawFlickPetalPopup(
         canvas: Canvas,
         k: KeySpec,
-        fm: icu.ejapon.torahime.model.FlickMap,
+        fm: FlickMap,
         w: Float,
         h: Float
     ) {
         val petalW = min(k.rect.w * w * 0.88f, 54f * density)
         val petalH = min(k.rect.h * h * 0.88f, 48f * density)
-        val cx = k.rect.cx * w
-        val cy = k.rect.cy * h
+        val poly = if (showWarpedOverlay && !isEnglishMode) polygonById[k.id] else null
+        val cx = (poly?.centroid?.first ?: k.rect.cx) * w
+        val cy = (poly?.centroid?.second ?: k.rect.cy) * h
+        val rotDeg = if (poly != null) Math.toDegrees(poly.rotationRad.toDouble()).toFloat() else 0f
         val dist = petalH * 0.96f
+        val rad = 9f * density
+        val shOff = 2.5f * density
+
+        if (rotDeg != 0f) {
+            canvas.save()
+            canvas.rotate(rotDeg, cx, cy)
+        }
 
         fun drawPetal(dir: FlickDirection, px: Float, py: Float) {
             val lbl = fm.labelFor(dir) ?: return
-            val pr = RectF(px - petalW * 0.5f, py - petalH * 0.5f, px + petalW * 0.5f, py + petalH * 0.5f)
+            reusableRect.set(px - petalW * 0.5f, py - petalH * 0.5f + shOff, px + petalW * 0.5f, py + petalH * 0.5f + shOff)
+            canvas.drawRoundRect(reusableRect, rad, rad, popupShadowPaint)
+            reusableRect.set(px - petalW * 0.5f, py - petalH * 0.5f, px + petalW * 0.5f, py + petalH * 0.5f)
             val p = if (activeDir == dir) popupHighlightPaint else popupPaint
-            canvas.drawRoundRect(pr, 9f * density, 9f * density, p)
+            canvas.drawRoundRect(reusableRect, rad, rad, p)
             val tfm = popupTextPaint.fontMetrics
             canvas.drawText(lbl.take(3), px, py - (tfm.ascent + tfm.descent) * 0.5f, popupTextPaint)
         }
@@ -240,6 +385,21 @@ class Flick12KeyView(context: Context) : View(context) {
         drawPetal(FlickDirection.DOWN, cx, cy + dist)
         drawPetal(FlickDirection.LEFT, cx - petalW * 1.02f, cy)
         drawPetal(FlickDirection.RIGHT, cx + petalW * 1.02f, cy)
+
+        if (rotDeg != 0f) {
+            canvas.restore()
+        }
+    }
+
+    private fun resolveLocalFlickDir(dx: Float, dy: Float): FlickDirection {
+        if (hypot(dx, dy) < 0.045f) return FlickDirection.CENTER
+        val a = atan2(dy, dx)
+        return when {
+            a >= -PI * 0.25 && a < PI * 0.25 -> FlickDirection.RIGHT
+            a >= PI * 0.25 && a < PI * 0.75 -> FlickDirection.DOWN
+            a >= -PI * 0.75 && a < -PI * 0.25 -> FlickDirection.UP
+            else -> FlickDirection.LEFT
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -251,24 +411,28 @@ class Flick12KeyView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
                 longPressFired = false
                 downNormX = nx
                 downNormY = ny
                 activeDir = FlickDirection.CENTER
 
-                val resolvedId = if (ToraHimeNative.ensureLoaded()) {
-                    ToraHimeNative.resolve12KeyTouch(nx, ny)
-                } else ""
-                val key = spec.findKey(resolvedId)
-                    ?: spec.keys.firstOrNull { it.rect.contains(nx, ny) }
+                val key = if (!isEnglishMode && !captureOnlyForCalibration && ToraHimeNative.ensureLoaded()) {
+                    val resolvedId = ToraHimeNative.resolve12KeyTouch(nx, ny)
+                    spec.findKey(resolvedId) ?: spec.keys.firstOrNull { it.rect.contains(nx, ny) }
+                } else {
+                    spec.keys.firstOrNull { it.rect.contains(nx, ny) }
+                }
                 activeKey = key
 
                 handler.removeCallbacks(longPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
-                if (key?.longPress != null) {
-                    handler.postDelayed(longPressRunnable, 380L)
-                } else if (key?.tap?.type == "backspace") {
-                    handler.postDelayed(repeatBackspaceRunnable, 400L)
+                if (!captureOnlyForCalibration) {
+                    if (key?.longPress != null) {
+                        handler.postDelayed(longPressRunnable, 380L)
+                    } else if (key?.tap?.type == "backspace") {
+                        handler.postDelayed(repeatBackspaceRunnable, 400L)
+                    }
                 }
                 invalidate()
                 return true
@@ -277,10 +441,10 @@ class Flick12KeyView(context: Context) : View(context) {
                 val key = activeKey ?: return true
                 val dx = nx - downNormX
                 val dy = ny - downNormY
-                val nextDir = if (ToraHimeNative.ensureLoaded()) {
+                val nextDir = if (!isEnglishMode && !captureOnlyForCalibration && ToraHimeNative.ensureLoaded()) {
                     FlickDirection.fromCode(ToraHimeNative.resolve12KeyFlickDir(key.id, dx, dy))
                 } else {
-                    FlickDirection.CENTER
+                    resolveLocalFlickDir(dx, dy)
                 }
                 if (nextDir != activeDir) {
                     activeDir = nextDir
@@ -292,25 +456,31 @@ class Flick12KeyView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
                 val key = activeKey
                 val dx = nx - downNormX
                 val dy = ny - downNormY
                 if (event.actionMasked == MotionEvent.ACTION_UP && key != null && !longPressFired) {
-                    val act = if (ToraHimeNative.ensureLoaded()) {
+                    if (captureOnlyForCalibration) {
+                        onRawStroke?.invoke(key.id, downNormX, downNormY, dx, dy)
+                    } else if (!isEnglishMode && ToraHimeNative.ensureLoaded()) {
                         val json = ToraHimeNative.handle12KeyAction(key.id, downNormX, downNormY, dx, dy)
-                        icu.ejapon.torahime.model.ConversionStateParser.parseKeyAction(json)
+                        val act = ConversionStateParser.parseKeyAction(json)
+                        if (act != null && act.type != "none") {
+                            onKeyAction?.invoke(act)
+                        }
+                        strokesSinceSave++
+                        if (strokesSinceSave >= 20) {
+                            strokesSinceSave = 0
+                            onDistortionUpdated?.invoke()
+                        }
                     } else {
-                        key.flick?.get(activeDir) ?: key.tap
-                    }
-                    if (act != null && act.type != "none") {
-                        onKeyAction?.invoke(act)
-                    }
-                    strokesSinceSave++
-                    if (strokesSinceSave >= 20) {
-                        strokesSinceSave = 0
-                        onDistortionUpdated?.invoke()
+                        val act = key.flick?.get(activeDir) ?: if (activeDir == FlickDirection.CENTER) key.tap else null
+                        if (act != null && act.type != "none") {
+                            onKeyAction?.invoke(act)
+                        }
                     }
                 }
                 activeKey = null

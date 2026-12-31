@@ -15,7 +15,7 @@ pub use charlm::MitsumeCharLm;
 pub use config::{ModelConfig, Vocab};
 pub use crf::{kbest_paths, lexicon_kbest, marginals_with_temp, span_candidates, BoundaryConstraints};
 pub use dict::{builtin_fallback_dict, Dictionary, UserLexicon};
-pub use lattice::{build_lattice, hira_to_kata, kata_to_hira, Edge};
+pub use lattice::{build_lattice, ensure_merged_span_edges, hira_to_kata, kata_to_hira, Edge};
 pub use pruner::MitsumePruner;
 
 #[derive(Debug, Error)]
@@ -161,7 +161,8 @@ impl MitsumeEngine {
         top_k: usize,
     ) -> MitsumeConversion {
         let start = Instant::now();
-        let (edges, n) = build_lattice(reading, &self.dict, &self.user_lexicon);
+        let (mut edges, n) = build_lattice(reading, &self.dict, &self.user_lexicon);
+        ensure_merged_span_edges(reading, &mut edges, constraints);
         if n == 0 || edges.is_empty() {
             return MitsumeConversion {
                 reading: reading.to_string(),

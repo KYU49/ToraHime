@@ -1,0 +1,601 @@
+{
+  "id": "default_12key_en",
+  "name": "英語 12キー (寅姫)",
+  "kind": "twelve_key",
+  "keys": [
+    {
+      "id": "undo",
+      "label": "↶",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "undo"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "sym_en",
+      "label": "@#/",
+      "sub_label": "_ &",
+      "rect": {
+        "x": 0.2,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "@"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "@"
+        },
+        "left": {
+          "type": "text",
+          "value": "#"
+        },
+        "up": {
+          "type": "text",
+          "value": "/"
+        },
+        "right": {
+          "type": "text",
+          "value": "_"
+        },
+        "down": {
+          "type": "text",
+          "value": "&"
+        }
+      }
+    },
+    {
+      "id": "abc",
+      "label": "ABC",
+      "sub_label": "2",
+      "rect": {
+        "x": 0.4,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "a"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "a"
+        },
+        "left": {
+          "type": "text",
+          "value": "b"
+        },
+        "up": {
+          "type": "text",
+          "value": "c"
+        },
+        "right": {
+          "type": "text",
+          "value": "2"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "def",
+      "label": "DEF",
+      "sub_label": "3",
+      "rect": {
+        "x": 0.6,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "d"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "d"
+        },
+        "left": {
+          "type": "text",
+          "value": "e"
+        },
+        "up": {
+          "type": "text",
+          "value": "f"
+        },
+        "right": {
+          "type": "text",
+          "value": "3"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "backspace",
+      "label": "⌫",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.0,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "backspace"
+      },
+      "long_press": {
+        "type": "custom_command",
+        "value": "delete_word"
+      },
+      "flick": {
+        "center": {
+          "type": "backspace"
+        },
+        "left": {
+          "type": "custom_command",
+          "value": "delete_word"
+        },
+        "up": null,
+        "right": null,
+        "down": null
+      }
+    },
+    {
+      "id": "left",
+      "label": "←",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "cursor_left"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "ghi",
+      "label": "GHI",
+      "sub_label": "4",
+      "rect": {
+        "x": 0.2,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "g"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "g"
+        },
+        "left": {
+          "type": "text",
+          "value": "h"
+        },
+        "up": {
+          "type": "text",
+          "value": "i"
+        },
+        "right": {
+          "type": "text",
+          "value": "4"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "jkl",
+      "label": "JKL",
+      "sub_label": "5",
+      "rect": {
+        "x": 0.4,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "j"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "j"
+        },
+        "left": {
+          "type": "text",
+          "value": "k"
+        },
+        "up": {
+          "type": "text",
+          "value": "l"
+        },
+        "right": {
+          "type": "text",
+          "value": "5"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "mno",
+      "label": "MNO",
+      "sub_label": "6",
+      "rect": {
+        "x": 0.6,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "m"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "m"
+        },
+        "left": {
+          "type": "text",
+          "value": "n"
+        },
+        "up": {
+          "type": "text",
+          "value": "o"
+        },
+        "right": {
+          "type": "text",
+          "value": "6"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "right",
+      "label": "→",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.25,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "cursor_right"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "symbols",
+      "label": "☆123",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "symbols",
+      "tap": {
+        "type": "open_symbols"
+      },
+      "long_press": {
+        "type": "open_emoji"
+      },
+      "flick": {
+        "center": {
+          "type": "open_symbols"
+        },
+        "left": null,
+        "up": {
+          "type": "open_emoji"
+        },
+        "right": null,
+        "down": null
+      }
+    },
+    {
+      "id": "pqrs",
+      "label": "PQRS",
+      "sub_label": "7",
+      "rect": {
+        "x": 0.2,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "p"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "p"
+        },
+        "left": {
+          "type": "text",
+          "value": "q"
+        },
+        "up": {
+          "type": "text",
+          "value": "r"
+        },
+        "right": {
+          "type": "text",
+          "value": "s"
+        },
+        "down": {
+          "type": "text",
+          "value": "7"
+        }
+      }
+    },
+    {
+      "id": "tuv",
+      "label": "TUV",
+      "sub_label": "8",
+      "rect": {
+        "x": 0.4,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "t"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "t"
+        },
+        "left": {
+          "type": "text",
+          "value": "u"
+        },
+        "up": {
+          "type": "text",
+          "value": "v"
+        },
+        "right": {
+          "type": "text",
+          "value": "8"
+        },
+        "down": null
+      }
+    },
+    {
+      "id": "wxyz",
+      "label": "WXYZ",
+      "sub_label": "9",
+      "rect": {
+        "x": 0.6,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "w"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "w"
+        },
+        "left": {
+          "type": "text",
+          "value": "x"
+        },
+        "up": {
+          "type": "text",
+          "value": "y"
+        },
+        "right": {
+          "type": "text",
+          "value": "z"
+        },
+        "down": {
+          "type": "text",
+          "value": "9"
+        }
+      }
+    },
+    {
+      "id": "space",
+      "label": "空白",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.5,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "space",
+      "tap": {
+        "type": "space"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "globe",
+      "label": "あa",
+      "sub_label": null,
+      "rect": {
+        "x": 0.0,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "globe",
+      "tap": {
+        "type": "globe_switch"
+      },
+      "long_press": {
+        "type": "custom_command",
+        "value": "switch_qwerty"
+      },
+      "flick": null
+    },
+    {
+      "id": "case",
+      "label": "a/A",
+      "sub_label": null,
+      "rect": {
+        "x": 0.2,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "function",
+      "tap": {
+        "type": "custom_command",
+        "value": "case_toggle"
+      },
+      "long_press": null,
+      "flick": null
+    },
+    {
+      "id": "quote",
+      "label": "'\"",
+      "sub_label": ": ; 0",
+      "rect": {
+        "x": 0.4,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "'"
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "'"
+        },
+        "left": {
+          "type": "text",
+          "value": "\""
+        },
+        "up": {
+          "type": "text",
+          "value": ":"
+        },
+        "right": {
+          "type": "text",
+          "value": ";"
+        },
+        "down": {
+          "type": "text",
+          "value": "0"
+        }
+      }
+    },
+    {
+      "id": "punct_en",
+      "label": ".,?!",
+      "sub_label": "-",
+      "rect": {
+        "x": 0.6,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "character",
+      "tap": {
+        "type": "text",
+        "value": "."
+      },
+      "long_press": null,
+      "flick": {
+        "center": {
+          "type": "text",
+          "value": "."
+        },
+        "left": {
+          "type": "text",
+          "value": ","
+        },
+        "up": {
+          "type": "text",
+          "value": "?"
+        },
+        "right": {
+          "type": "text",
+          "value": "!"
+        },
+        "down": {
+          "type": "text",
+          "value": "-"
+        }
+      }
+    },
+    {
+      "id": "enter",
+      "label": "⏎",
+      "sub_label": null,
+      "rect": {
+        "x": 0.8,
+        "y": 0.75,
+        "w": 0.2,
+        "h": 0.25
+      },
+      "role": "primary_action",
+      "tap": {
+        "type": "enter"
+      },
+      "long_press": null,
+      "flick": null
+    }
+  ]
+}

@@ -137,11 +137,35 @@ fn load_lin(st: &SafetensorsFile, prefix: &str, has_bias: bool) -> Result<LinW, 
     })
 }
 
+fn load_pw_q8(st: &SafetensorsFile, name: &str) -> Result<PackedWeight, MitsumeError> {
+    let (meta, bytes) = st.tensor_bytes(name)?;
+    if meta.shape.len() != 2 {
+        return Err(MitsumeError::Format(format!("{name}: expected 2D weight")));
+    }
+    Ok(PackedWeight::from_safetensors_q8(
+        meta.shape[0],
+        meta.shape[1],
+        meta.dtype,
+        bytes,
+    )?)
+}
+
+fn load_lin_q8(st: &SafetensorsFile, prefix: &str, has_bias: bool) -> Result<LinW, MitsumeError> {
+    Ok(LinW {
+        w: load_pw_q8(st, &format!("{prefix}.weight"))?,
+        b: if has_bias {
+            Some(load_vec(st, &format!("{prefix}.bias"))?)
+        } else {
+            None
+        },
+    })
+}
+
 fn load_attn(st: &SafetensorsFile, prefix: &str) -> Result<AttnW, MitsumeError> {
     Ok(AttnW {
-        in_w: load_pw_f32(st, &format!("{prefix}.in_proj_weight"))?,
+        in_w: load_pw_q8(st, &format!("{prefix}.in_proj_weight"))?,
         in_b: load_vec(st, &format!("{prefix}.in_proj_bias"))?,
-        out_w: load_pw_f32(st, &format!("{prefix}.out_proj.weight"))?,
+        out_w: load_pw_q8(st, &format!("{prefix}.out_proj.weight"))?,
         out_b: load_vec(st, &format!("{prefix}.out_proj.bias"))?,
     })
 }
@@ -150,22 +174,22 @@ fn load_cross_attn(st: &SafetensorsFile, prefix: &str) -> Result<CrossAttnW, Mit
     let (in_shape, in_all) = st.read_f32_vec(&format!("{prefix}.in_proj_weight"))?;
     let in_b_all = load_vec(st, &format!("{prefix}.in_proj_bias"))?;
     let d = in_shape[1];
-    let q_w = PackedWeight::F32 {
-        rows: d,
-        cols: d,
-        data: in_all[..d * d].to_vec(),
-    };
-    let kv_w = PackedWeight::F32 {
-        rows: 2 * d,
-        cols: d,
-        data: in_all[d * d..].to_vec(),
-    };
+    let q_w = PackedWeight::Q8(torahime_tensor::Q8Matrix::from_f32_row_major(
+        d,
+        d,
+        &in_all[..d * d],
+    ));
+    let kv_w = PackedWeight::Q8(torahime_tensor::Q8Matrix::from_f32_row_major(
+        2 * d,
+        d,
+        &in_all[d * d..],
+    ));
     Ok(CrossAttnW {
         q_w,
         q_b: in_b_all[..d].to_vec(),
         kv_w,
         kv_b: in_b_all[d..].to_vec(),
-        out_w: load_pw_f32(st, &format!("{prefix}.out_proj.weight"))?,
+        out_w: load_pw_q8(st, &format!("{prefix}.out_proj.weight"))?,
         out_b: load_vec(st, &format!("{prefix}.out_proj.bias"))?,
     })
 }
@@ -329,8 +353,8 @@ impl MitsumePruner {
                 norm1: load_ln(st, &format!("{lp}.norm1"))?,
                 norm2: load_ln(st, &format!("{lp}.norm2"))?,
                 attn: load_attn(st, &format!("{lp}.self_attn"))?,
-                fc1: load_lin(st, &format!("{lp}.linear1"), true)?,
-                fc2: load_lin(st, &format!("{lp}.linear2"), true)?,
+                fc1: load_lin_q8(st, &format!("{lp}.linear1"), true)?,
+                fc2: load_lin_q8(st, &format!("{lp}.linear2"), true)?,
             });
         }
 
@@ -374,8 +398,8 @@ impl MitsumePruner {
                         norm3: load_ln(st, &format!("{sp}.norm3"))?,
                         self_attn: load_attn(st, &format!("{sp}.self_attn"))?,
                         cross_attn: load_cross_attn(st, &format!("{sp}.cross_attn"))?,
-                        fc1: load_lin(st, &format!("{sp}.linear1"), true)?,
-                        fc2: load_lin(st, &format!("{sp}.linear2"), true)?,
+                        fc1: load_lin_q8(st, &format!("{sp}.linear1"), true)?,
+                        fc2: load_lin_q8(st, &format!("{sp}.linear2"), true)?,
                         rel_emb: load_vec(st, &format!("{sp}.rel_emb"))?,
                         marg_scale: load_vec(st, &format!("{sp}.marg_scale"))?,
                     });

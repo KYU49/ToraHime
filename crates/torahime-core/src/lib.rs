@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 
@@ -9,7 +10,7 @@ use torahime_layout::{
     LanguageHint, LayoutManager, TouchPoint,
 };
 use torahime_mitsume::{
-    hira_to_kata, BoundaryConstraints, MitsumeEngine, MitsumeError,
+    ensure_merged_span_edges, hira_to_kata, BoundaryConstraints, MitsumeEngine, MitsumeError,
 };
 use torahime_nagamochi::{NagamochiEngine, NagamochiError};
 
@@ -117,6 +118,8 @@ pub struct ToraHimeEngine {
     pub left_context: String,
     pub right_context: String,
     pub constraints: BoundaryConstraints,
+    pub display_pinned: BTreeSet<usize>,
+    pub display_forbidden: BTreeSet<usize>,
     pub overrides: FxHashMap<(usize, usize), String>,
     pub has_explicit_correction: bool,
     pub english_suggestion: Option<String>,
@@ -142,6 +145,8 @@ impl ToraHimeEngine {
             left_context: String::new(),
             right_context: String::new(),
             constraints: BoundaryConstraints::default(),
+            display_pinned: BTreeSet::new(),
+            display_forbidden: BTreeSet::new(),
             overrides: FxHashMap::default(),
             has_explicit_correction: false,
             english_suggestion: None,
@@ -208,6 +213,8 @@ impl ToraHimeEngine {
         self.reading = reading.to_string();
         self.raw_romaji.clear();
         self.constraints.clear();
+        self.display_pinned.clear();
+        self.display_forbidden.clear();
         self.overrides.clear();
         self.has_explicit_correction = false;
         self.english_suggestion = None;
@@ -247,12 +254,16 @@ impl ToraHimeEngine {
             if self.raw_romaji.len() < 2 {
                 self.english_suggestion = None;
             }
+            self.display_pinned.clear();
+            self.display_forbidden.clear();
             true
         } else if !self.reading.is_empty() {
             self.reading.pop();
             let n = self.reading.chars().count();
             self.constraints.pinned.retain(|&p| p < n);
             self.constraints.forbidden.retain(|&p| p < n);
+            self.display_pinned.clear();
+            self.display_forbidden.clear();
             self.overrides.retain(|&(_, e), _| e <= n);
             true
         } else {
@@ -262,6 +273,11 @@ impl ToraHimeEngine {
 
     pub fn handle_glide(&mut self, points: &[TouchPoint]) -> Vec<GlideCandidate> {
         let cands = self.layouts.glide.decode(points, 6);
+        self.apply_glide_candidates(&cands);
+        cands
+    }
+
+    pub fn apply_glide_candidates(&mut self, cands: &[GlideCandidate]) {
         if let Some(top) = cands.first() {
             match top.lang {
                 LanguageHint::JapaneseKana => {
@@ -280,7 +296,6 @@ impl ToraHimeEngine {
                 }
             }
         }
-        cands
     }
 
     pub fn handle_12key_touch(
@@ -319,8 +334,31 @@ impl ToraHimeEngine {
         self.layouts.distortion_12key.resolve_flick_direction(key_id, dx, dy)
     }
 
+    /// Fast keystroke conversion skipping Nagamochi neural inference for instant typing feedback.
+    pub fn convert_live_fast(&mut self) -> LiveConversionState {
+        self.convert_live_with_mode(false)
+    }
+
+    /// Second-stage refinement using Nagamochi (Hybrid rescoring or NagamochiOnly generation).
+    pub fn refine_live_nagamochi(&mut self) -> LiveConversionState {
+        if self.reading.is_empty() {
+            return self.convert_live_with_mode(false);
+        }
+        if self.nagamochi.is_none() || matches!(self.mode, EngineMode::LexiconOnly | EngineMode::MitsumeOnly) {
+            if self.last_state.reading != self.reading {
+                return self.convert_live_with_mode(false);
+            }
+            return self.last_state.clone();
+        }
+        self.convert_live_with_mode(true)
+    }
+
     /// Executes real-time conversion according to active `EngineMode`.
     pub fn convert_live(&mut self) -> LiveConversionState {
+        self.convert_live_with_mode(true)
+    }
+
+    fn convert_live_with_mode(&mut self, allow_nagamochi: bool) -> LiveConversionState {
         let start = Instant::now();
         if self.reading.is_empty() {
             let st = LiveConversionState {
@@ -347,11 +385,12 @@ impl ToraHimeEngine {
 
         let raw_segments: Vec<(usize, usize, String, String)> = match self.mode {
             EngineMode::LexiconOnly => {
-                let (edges, n) = torahime_mitsume::build_lattice(
+                let (mut edges, n) = torahime_mitsume::build_lattice(
                     &self.reading,
                     &self.mitsume.dict,
                     &self.mitsume.user_lexicon,
                 );
+                ensure_merged_span_edges(&self.reading, &mut edges, &self.constraints);
                 let paths = torahime_mitsume::lexicon_kbest(&edges, n, 1, &self.constraints);
                 let rchars: Vec<char> = self.reading.chars().collect();
                 paths
@@ -387,20 +426,44 @@ impl ToraHimeEngine {
                     .unwrap_or_default()
             }
             EngineMode::NagamochiOnly => {
-                if let Some(ref mut ng) = self.nagamochi {
-                    let kata = hira_to_kata(&self.reading);
-                    let gen = ng.generate(
-                        &kata,
-                        &self.left_context,
-                        &self.right_context,
-                        r_len * 3 + 8,
-                        self.hybrid_cfg.nagamochi_budget_ms,
-                    );
-                    used_nagamochi = true;
-                    used_rag = gen.used_correction_rag;
-                    segment_surface_with_reading(&self.reading, &gen.text, &self.constraints)
+                if allow_nagamochi {
+                    if let Some(ref mut ng) = self.nagamochi {
+                        let kata = hira_to_kata(&self.reading);
+                        let gen = ng.generate(
+                            &kata,
+                            &self.left_context,
+                            &self.right_context,
+                            r_len * 3 + 8,
+                            self.hybrid_cfg.nagamochi_budget_ms,
+                        );
+                        used_nagamochi = true;
+                        used_rag = gen.used_correction_rag;
+                        segment_surface_with_reading(
+                            &self.reading,
+                            &gen.text,
+                            &self.display_pinned,
+                            &self.display_forbidden,
+                        )
+                    } else {
+                        let conv = self.mitsume.convert(
+                            &self.reading,
+                            &self.left_context,
+                            &self.right_context,
+                            &self.constraints,
+                            1,
+                        );
+                        used_mitsume_neural = conv.used_neural;
+                        conv.candidates
+                            .first()
+                            .map(|c| {
+                                c.segments
+                                    .iter()
+                                    .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
                 } else {
-                    // Graceful fallback if user picked NagamochiOnly before downloading model.
                     let conv = self.mitsume.convert(
                         &self.reading,
                         &self.left_context,
@@ -431,7 +494,7 @@ impl ToraHimeEngine {
                 used_mitsume_neural = conv.used_neural;
                 let mut best_idx = 0usize;
 
-                if conv.candidates.len() > 1 {
+                if allow_nagamochi && conv.candidates.len() > 1 {
                     if let Some(ref mut ng) = self.nagamochi {
                         let margin = conv.candidates[0].score - conv.candidates[1].score;
                         let confident_skip = conv.used_neural
@@ -478,6 +541,23 @@ impl ToraHimeEngine {
             }
         };
 
+        self.finalize_live_state(
+            raw_segments,
+            used_mitsume_neural,
+            used_nagamochi,
+            used_rag,
+            start.elapsed().as_micros() as u64,
+        )
+    }
+
+    fn finalize_live_state(
+        &mut self,
+        raw_segments: Vec<(usize, usize, String, String)>,
+        used_mitsume_neural: bool,
+        used_nagamochi: bool,
+        used_rag: bool,
+        latency_us: u64,
+    ) -> LiveConversionState {
         // Apply any user-selected candidate overrides for matching reading spans.
         let mut display_text = String::new();
         let mut segmented_text = String::new();
@@ -512,7 +592,7 @@ impl ToraHimeEngine {
             used_mitsume_neural,
             used_nagamochi,
             used_correction_rag: used_rag,
-            latency_us: start.elapsed().as_micros() as u64,
+            latency_us,
             english_suggestion: self.english_suggestion.clone(),
         };
         self.last_state = st.clone();
@@ -520,62 +600,107 @@ impl ToraHimeEngine {
     }
 
     /// Toggles a `|` segment divider:
-    /// - If `boundary_display_idx` matches an existing `|` divider, removes it (forbids split -> merges segments).
-    /// - Otherwise inserts a `|` divider at the proportionally mapped reading position inside that segment.
+    /// - If `display_idx` matches an existing `|` divider, removes it (forbids split -> merges segments).
+    /// - Otherwise inserts a `|` divider at that display position (and proportionally mapped reading position).
     pub fn toggle_boundary_at_display_char(&mut self, display_idx: usize) -> LiveConversionState {
         if self.last_state.segments.is_empty() {
-            return self.convert_live();
+            return self.convert_live_fast();
         }
+        let r_len = self.reading.chars().count();
+        let d_len = self.last_state.display_text.chars().count();
+        let mut changed = false;
+
         // Check existing segment dividers first.
         for seg in &self.last_state.segments {
-            if seg.display_end == display_idx && seg.reading_end < self.reading.chars().count() {
+            if seg.display_end == display_idx && display_idx > 0 && display_idx < d_len {
                 let r_pos = seg.reading_end;
-                if self.constraints.pinned.remove(&r_pos) {
-                    // Removing a manually added divider returns to auto.
-                } else {
+                if r_pos > 0 && r_pos < r_len {
+                    self.constraints.pinned.remove(&r_pos);
                     self.constraints.forbidden.insert(r_pos);
                 }
+                self.display_pinned.remove(&display_idx);
+                self.display_forbidden.insert(display_idx);
                 self.overrides.clear();
-                return self.convert_live();
+                changed = true;
+                break;
             }
         }
-        // Otherwise locate the enclosing segment and insert a pinned reading boundary.
-        for seg in &self.last_state.segments {
-            if display_idx > seg.display_start && display_idx < seg.display_end {
-                let d_span = (seg.display_end - seg.display_start).max(1);
-                let r_span = (seg.reading_end - seg.reading_start).max(1);
-                let frac = (display_idx - seg.display_start) as f32 / d_span as f32;
-                let off = ((frac * r_span as f32).round() as usize).clamp(1, r_span.saturating_sub(1));
-                let r_pos = seg.reading_start + off;
-                self.constraints.forbidden.remove(&r_pos);
-                self.constraints.pinned.insert(r_pos);
-                self.overrides.clear();
-                return self.convert_live();
+        if !changed {
+            // Otherwise locate the enclosing segment and insert a pinned boundary.
+            for seg in &self.last_state.segments {
+                if display_idx > seg.display_start && display_idx < seg.display_end {
+                    let d_span = (seg.display_end - seg.display_start).max(1);
+                    let r_span = seg.reading_end.saturating_sub(seg.reading_start);
+                    if r_span > 1 {
+                        let frac = (display_idx - seg.display_start) as f32 / d_span as f32;
+                        let off = ((frac * r_span as f32).round() as usize).clamp(1, r_span - 1);
+                        let r_pos = seg.reading_start + off;
+                        self.constraints.forbidden.remove(&r_pos);
+                        self.constraints.pinned.insert(r_pos);
+                    }
+                    self.display_forbidden.remove(&display_idx);
+                    self.display_pinned.insert(display_idx);
+                    self.overrides.clear();
+                    changed = true;
+                    break;
+                }
             }
         }
-        self.convert_live()
+        if !changed {
+            return self.last_state.clone();
+        }
+        // In NagamochiOnly mode, re-segment the already generated surface instantaneously with exact display indices.
+        if self.mode == EngineMode::NagamochiOnly
+            && self.last_state.mode == EngineMode::NagamochiOnly
+            && self.last_state.reading == self.reading
+            && !self.last_state.display_text.is_empty()
+        {
+            let start = Instant::now();
+            let surface = self.last_state.display_text.clone();
+            let used_mitsume = self.last_state.used_mitsume_neural;
+            let used_ng = self.last_state.used_nagamochi;
+            let used_rag = self.last_state.used_correction_rag;
+            let segs = segment_surface_with_reading(
+                &self.reading,
+                &surface,
+                &self.display_pinned,
+                &self.display_forbidden,
+            );
+            return self.finalize_live_state(
+                segs,
+                used_mitsume,
+                used_ng,
+                used_rag,
+                start.elapsed().as_micros() as u64,
+            );
+        }
+        // Re-solve lattice immediately without blocking on Nagamochi neural generation.
+        self.convert_live_with_mode(false)
     }
 
     /// Toggles a `|` divider directly at a reading character boundary index.
     pub fn toggle_boundary_at_reading_pos(&mut self, r_pos: usize) -> LiveConversionState {
         let n = self.reading.chars().count();
         if r_pos == 0 || r_pos >= n {
-            return self.convert_live();
+            return self.convert_live_fast();
         }
-        let is_currently_split = self
+        let existing_seg = self
             .last_state
             .segments
             .iter()
-            .any(|s| s.reading_end == r_pos);
-        if is_currently_split {
+            .find(|s| s.reading_end == r_pos)
+            .map(|s| s.display_end);
+        if let Some(d_pos) = existing_seg {
             self.constraints.pinned.remove(&r_pos);
             self.constraints.forbidden.insert(r_pos);
+            self.display_pinned.remove(&d_pos);
+            self.display_forbidden.insert(d_pos);
         } else {
             self.constraints.forbidden.remove(&r_pos);
             self.constraints.pinned.insert(r_pos);
         }
         self.overrides.clear();
-        self.convert_live()
+        self.convert_live_fast()
     }
 
     /// Returns ranked alternative candidates for segment `seg_idx` (re-ranked by Nagamochi in Hybrid mode).
@@ -666,6 +791,8 @@ impl ToraHimeEngine {
         self.raw_romaji.clear();
         self.reading.clear();
         self.constraints.clear();
+        self.display_pinned.clear();
+        self.display_forbidden.clear();
         self.overrides.clear();
         self.has_explicit_correction = false;
         self.english_suggestion = None;
@@ -719,6 +846,8 @@ impl ToraHimeEngine {
         self.raw_romaji.clear();
         self.reading.clear();
         self.constraints.clear();
+        self.display_pinned.clear();
+        self.display_forbidden.clear();
         self.overrides.clear();
         self.has_explicit_correction = false;
         self.english_suggestion = None;
@@ -742,11 +871,12 @@ impl ToraHimeEngine {
     }
 }
 
-/// Heuristic script-transition segmenter for pure `NagamochiOnly` output, respecting user `|` constraints.
+/// Heuristic script-transition segmenter for pure `NagamochiOnly` output, respecting exact display `|` indices.
 fn segment_surface_with_reading(
     reading: &str,
     surface: &str,
-    constraints: &BoundaryConstraints,
+    display_pinned: &BTreeSet<usize>,
+    display_forbidden: &BTreeSet<usize>,
 ) -> Vec<(usize, usize, String, String)> {
     let r_chars: Vec<char> = reading.chars().collect();
     let s_chars: Vec<char> = surface.chars().collect();
@@ -768,9 +898,8 @@ fn segment_surface_with_reading(
     for i in 1..s_chars.len() {
         let prev_c = char_class(s_chars[i - 1]);
         let curr_c = char_class(s_chars[i]);
-        let r_approx = (i * r_chars.len()) / s_chars.len().max(1);
-        if (prev_c != curr_c && !constraints.forbidden.contains(&r_approx))
-            || constraints.pinned.contains(&r_approx)
+        if display_pinned.contains(&i)
+            || (prev_c != curr_c && !display_forbidden.contains(&i))
         {
             cuts.push(i);
         }
@@ -824,6 +953,64 @@ mod tests {
         let committed = eng.commit();
         assert!(!committed.is_empty());
         assert!(eng.left_context.ends_with(&committed));
+    }
+
+    #[test]
+    fn test_boundary_delete_merges_and_insert_splits_lexicon_only() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        eng.append_kana("きょうはいいてんきです");
+        let st = eng.convert_live_fast();
+        let initial_count = st.segments.len();
+        assert!(initial_count >= 2, "expected multiple segments: {}", st.segmented_text);
+
+        // Deleting an existing divider MUST merge and reduce segment count.
+        let first_div = st.segments[0].display_end;
+        let merged = eng.toggle_boundary_at_display_char(first_div);
+        assert!(
+            merged.segments.len() < initial_count,
+            "expected deleting | at {first_div} to merge segments: before={} after={}",
+            st.segmented_text,
+            merged.segmented_text
+        );
+
+        // Inserting a divider inside a multi-char segment MUST split and increase segment count.
+        let multi = merged
+            .segments
+            .iter()
+            .find(|s| s.display_end - s.display_start >= 2)
+            .cloned()
+            .expect("expected a multi-char segment to split");
+        let before_split = merged.segments.len();
+        let split_pos = multi.display_start + 1;
+        let split = eng.toggle_boundary_at_display_char(split_pos);
+        assert!(
+            split.segments.len() > before_split,
+            "expected inserting | at {split_pos} to split segment: before={} after={}",
+            merged.segmented_text,
+            split.segmented_text
+        );
+    }
+
+    #[test]
+    fn test_segment_surface_with_reading_honors_exact_display_boundaries() {
+        let mut pinned = BTreeSet::new();
+        let mut forbidden = BTreeSet::new();
+        let base = segment_surface_with_reading("きょうはいいてんき", "今日はいい天気", &pinned, &forbidden);
+        let base_surfaces: Vec<&str> = base.iter().map(|s| s.3.as_str()).collect();
+        assert_eq!(base_surfaces, vec!["今日", "はいい", "天気"]);
+
+        // Forbid divider after "今日" (display idx 2) -> merges "今日" + "はいい"
+        forbidden.insert(2);
+        let merged = segment_surface_with_reading("きょうはいいてんき", "今日はいい天気", &pinned, &forbidden);
+        let merged_surfaces: Vec<&str> = merged.iter().map(|s| s.3.as_str()).collect();
+        assert_eq!(merged_surfaces, vec!["今日はいい", "天気"]);
+
+        // Pin divider inside "はいい" (display idx 3) -> splits "今日は" | "いい"
+        pinned.insert(3);
+        let split = segment_surface_with_reading("きょうはいいてんき", "今日はいい天気", &pinned, &forbidden);
+        let split_surfaces: Vec<&str> = split.iter().map(|s| s.3.as_str()).collect();
+        assert_eq!(split_surfaces, vec!["今日は", "いい", "天気"]);
     }
 
     #[test]

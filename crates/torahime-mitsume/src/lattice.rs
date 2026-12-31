@@ -185,3 +185,128 @@ pub fn build_lattice(
 
     (edges, n)
 }
+
+/// Ensures that every contiguous span bridged by user-deleted (`forbidden`) boundaries has at least
+/// one valid candidate edge respecting `pinned` boundaries so `kbest_paths` always honors merges.
+pub fn ensure_merged_span_edges(
+    reading: &str,
+    edges: &mut Vec<Edge>,
+    constraints: &crate::crf::BoundaryConstraints,
+) {
+    if constraints.forbidden.is_empty() {
+        return;
+    }
+    let chars: Vec<char> = reading.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return;
+    }
+    // Collect allowed boundary indices (positions 0..=n that are NOT forbidden).
+    let mut allowed: Vec<usize> = Vec::new();
+    for pos in 0..=n {
+        if pos == 0 || pos == n || !constraints.forbidden.contains(&pos) {
+            allowed.push(pos);
+        }
+    }
+    // First pass: for each forbidden boundary p, join the longest/lowest-cost edges ending at p and starting at p
+    // so deleting `|` between e.g. `今日|は` synthesizes `[0..4] = 今日は` (and chains cleanly for multi-merges).
+    let edge_cost = |e: &Edge| -> i32 {
+        let mc = if e.mozc_cost >= 0 { e.mozc_cost } else { i32::MAX };
+        let sc = if e.sudachi_cost >= 0 { e.sudachi_cost } else { i32::MAX };
+        mc.min(sc).min(9000)
+    };
+    let forbidden_list: Vec<usize> = constraints.forbidden.iter().copied().filter(|&p| p > 0 && p < n).collect();
+    for p in forbidden_list {
+        let best_left = edges
+            .iter()
+            .filter(|e| e.end as usize == p && (e.start as usize) < p && !constraints.forbidden.contains(&(e.start as usize)))
+            .min_by_key(|e| (edge_cost(e), std::cmp::Reverse(e.end - e.start)))
+            .map(|e| (e.start as usize, e.surface.clone(), edge_cost(e)));
+        let best_right = edges
+            .iter()
+            .filter(|e| e.start as usize == p && (e.end as usize) > p && !constraints.forbidden.contains(&(e.end as usize)))
+            .min_by_key(|e| (edge_cost(e), std::cmp::Reverse(e.end - e.start)))
+            .map(|e| (e.end as usize, e.surface.clone(), edge_cost(e)));
+        if let (Some((a, ls, lc)), Some((b, rs, rc))) = (best_left, best_right) {
+            let has_pinned_inside = constraints.pinned.range((a + 1)..b).next().is_some();
+            if !has_pinned_inside && !edges.iter().any(|e| e.start as usize == a && e.end as usize == b) {
+                let merged_surf = format!("{ls}{rs}");
+                let merged_cost = (lc.saturating_add(rc) / 2).min(4500);
+                edges.push(Edge {
+                    start: a as u16,
+                    end: b as u16,
+                    surface: merged_surf,
+                    kinds: KIND_PASS,
+                    mozc_rank: 0,
+                    mozc_cost: merged_cost,
+                    sudachi_rank: NO_RANK,
+                    sudachi_cost: -1,
+                    is_user: false,
+                });
+            }
+        }
+    }
+
+    // Second pass: guarantee at least one fallback edge for every consecutive allowed segment [a, b]
+    // containing a forbidden position even if no clean word pair ended/started at p.
+    for pair in allowed.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        if b <= a + 1 {
+            continue;
+        }
+        let has_forbidden_inside = constraints.forbidden.range((a + 1)..b).next().is_some();
+        if !has_forbidden_inside {
+            continue;
+        }
+        let has_pinned_inside = constraints.pinned.range((a + 1)..b).next().is_some();
+        if has_pinned_inside {
+            continue;
+        }
+        let already_exists = edges.iter().any(|e| e.start as usize == a && e.end as usize == b);
+        if already_exists {
+            continue;
+        }
+        // Best greedy surface concatenation across [a..b] for nicer merged text.
+        let mut concat = String::new();
+        let mut pos = a;
+        while pos < b {
+            let best = edges
+                .iter()
+                .filter(|e| e.start as usize == pos && (e.end as usize) <= b && (e.end as usize) > pos)
+                .min_by_key(|e| (edge_cost(e), std::cmp::Reverse(e.end)));
+            if let Some(e) = best {
+                concat.push_str(&e.surface);
+                pos = e.end as usize;
+            } else {
+                concat.push(chars[pos]);
+                pos += 1;
+            }
+        }
+        let raw_span: String = chars[a..b].iter().collect();
+        edges.push(Edge {
+            start: a as u16,
+            end: b as u16,
+            surface: raw_span.clone(),
+            kinds: KIND_PASS,
+            mozc_rank: NO_RANK,
+            mozc_cost: 6000,
+            sudachi_rank: NO_RANK,
+            sudachi_cost: -1,
+            is_user: false,
+        });
+        if concat != raw_span {
+            edges.push(Edge {
+                start: a as u16,
+                end: b as u16,
+                surface: concat,
+                kinds: KIND_PASS,
+                mozc_rank: 0,
+                mozc_cost: 5000,
+                sudachi_rank: NO_RANK,
+                sudachi_cost: -1,
+                is_user: false,
+            });
+        }
+    }
+}

@@ -34,5 +34,17 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".settings.FlickSlotEditorActivity"
+            android:exported="false"
+            android:label="フリック空きスロット編集"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".settings.DistortionCalibratorActivity"
+            android:exported="false"
+            android:label="フリックの歪み自動調整"
+            android:windowSoftInputMode="adjustResize" />
+
     </application>
 </manifest>

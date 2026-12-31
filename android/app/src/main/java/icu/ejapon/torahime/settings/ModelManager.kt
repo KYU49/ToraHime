@@ -11,11 +11,15 @@ import java.net.URL
 data class ModelSpec(
     val id: String,
     val title: String,
+    val roleBadge: String,
+    val description: String,
     val sizeHint: String,
     val licenseNote: String,
     val repo: String,
     val files: List<String>,
-    val isNagamochiGguf: Boolean = false
+    val isNagamochiGguf: Boolean = false,
+    val recommended: Boolean = false,
+    val advanced: Boolean = false
 )
 
 /**
@@ -29,29 +33,44 @@ class ModelManager(context: Context) {
         ModelSpec(
             id = "mitsume-nano",
             title = "Mitsume v1 Nano",
-            sizeHint = "~19 MB",
+            roleBadge = "おすすめ・高速変換",
+            description = "軽量・超高速のかな漢字変換モデル。まずはこれを選べば快適に使えます（Nagamochiと同時使用が最適）。",
+            sizeHint = "約19 MB",
             licenseNote = "Apache-2.0 (sizumita/mitsume-v1-nano)",
             repo = "sizumita/mitsume-v1-nano",
-            files = listOf("config.json", "vocab.json", "model.safetensors")
-        ),
-        ModelSpec(
-            id = "mitsume-xsmall",
-            title = "Mitsume v1 XSmall",
-            sizeHint = "~40 MB",
-            licenseNote = "Apache-2.0 (sizumita/mitsume-v1-xsmall)",
-            repo = "sizumita/mitsume-v1-xsmall",
-            files = listOf("config.json", "vocab.json", "model.safetensors")
+            files = listOf("config.json", "vocab.json", "model.safetensors"),
+            recommended = true
         ),
         ModelSpec(
             id = "nagamochi-gguf",
             title = "Nagamochi v1 Q5_K_M",
-            sizeHint = "~76 MB",
+            roleBadge = "おすすめ・文脈/学習",
+            description = "RWKV-7ベースの文脈理解・変換履歴学習モデル。前後の文章や修正履歴を踏まえて変換精度を引き上げます。",
+            sizeHint = "約76 MB",
             licenseNote = "Apache-2.0 / tokenizer CC BY-SA 4.0",
             repo = "Miwa-Keita/nagamochi-v1-stage2-gguf",
             files = listOf("model-Q5_K_M.gguf"),
-            isNagamochiGguf = true
+            isNagamochiGguf = true,
+            recommended = true
+        ),
+        ModelSpec(
+            id = "mitsume-xsmall",
+            title = "Mitsume v1 XSmall",
+            roleBadge = "上級者向け・Nanoの代替",
+            description = "Nanoの代わりに使う大きめの高速変換モデル。メモリ・処理負荷が増えるため、まずNanoで試して精度不足を感じる場合のみ追加してください。",
+            sizeHint = "約40 MB",
+            licenseNote = "Apache-2.0 (sizumita/mitsume-v1-xsmall)",
+            repo = "sizumita/mitsume-v1-xsmall",
+            files = listOf("config.json", "vocab.json", "model.safetensors"),
+            advanced = true
         )
     )
+
+    fun recommendedModels(): List<ModelSpec> = availableModels.filter { it.recommended }
+
+    fun advancedModels(): List<ModelSpec> = availableModels.filter { it.advanced }
+
+    fun isRecommendedReady(): Boolean = recommendedModels().all { isDownloaded(it) }
 
     fun modelDir(spec: ModelSpec): File = File(modelsRoot, spec.id)
 

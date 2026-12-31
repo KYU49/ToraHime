@@ -41,25 +41,28 @@ class ConversionStateParserTest {
     @Test
     fun assetLayoutsKeepLockedGlobeAndFullWidthSymbolsLongPressEmoji() {
         val l12File = File("src/main/assets/layouts/default_12key.json")
+        val l12EnFile = File("src/main/assets/layouts/default_12key_en.json")
         val lqFile = File("src/main/assets/layouts/default_qwerty.json")
+        val lqcFile = File("src/main/assets/layouts/compact_qwerty.json")
         assertTrue("missing default_12key.json asset", l12File.exists())
+        assertTrue("missing default_12key_en.json asset", l12EnFile.exists())
         assertTrue("missing default_qwerty.json asset", lqFile.exists())
+        assertTrue("missing compact_qwerty.json asset", lqcFile.exists())
 
         val l12 = ConversionStateParser.parseLayout(l12File.readText())
+        val l12En = ConversionStateParser.parseLayout(l12EnFile.readText())
         val lq = ConversionStateParser.parseLayout(lqFile.readText())
+        val lqc = ConversionStateParser.parseLayout(lqcFile.readText())
 
-        val g12 = l12.globeRect()
-        val gq = lq.globeRect()
-        assertNotNull(g12)
-        assertNotNull(gq)
-        assertEquals(0.0f, g12!!.x, 1e-4f)
-        assertEquals(0.75f, g12.y, 1e-4f)
-        assertEquals(0.20f, g12.w, 1e-4f)
-        assertEquals(0.25f, g12.h, 1e-4f)
-        assertEquals(g12.x, gq!!.x, 1e-4f)
-        assertEquals(g12.y, gq.y, 1e-4f)
-        assertEquals(g12.w, gq.w, 1e-4f)
-        assertEquals(g12.h, gq.h, 1e-4f)
+        for (lay in listOf(l12, l12En, lq, lqc)) {
+            val g = lay.globeRect()
+            assertNotNull("missing globe key in ${lay.id}", g)
+            assertEquals(0.0f, g!!.x, 1e-4f)
+            assertEquals(0.75f, g.y, 1e-4f)
+            assertEquals(0.20f, g.w, 1e-4f)
+            assertEquals(0.25f, g.h, 1e-4f)
+            assertEquals("あa", lay.findKey("globe")?.label)
+        }
 
         val sym = l12.keys.firstOrNull { it.tap.type == "open_symbols" }
         assertNotNull("expected ☆123 key on 12-key layout", sym)
@@ -75,5 +78,30 @@ class ConversionStateParserTest {
         )
         val parsed = ConversionStateParser.parseLayout(updated)
         assertEquals("「", parsed.findKey("ya")?.flick?.left?.value)
+    }
+
+    @Test
+    fun parsesKeyPolygonsWithVerticesCentroidAndRotation() {
+        val json = """
+            [
+              {
+                "key_id": "ka",
+                "centroid": [0.51, 0.14],
+                "bounds": [0.40, 0.00, 0.62, 0.26],
+                "vertices": [[0.40, 0.00], [0.62, 0.00], [0.62, 0.26], [0.40, 0.26]],
+                "flick_boundaries": [0.85, 2.40, -2.30, -0.70],
+                "rotation_rad": 0.18
+              }
+            ]
+        """.trimIndent()
+        val polys = ConversionStateParser.parsePolygons(json)
+        assertEquals(1, polys.size)
+        val p = polys[0]
+        assertEquals("ka", p.keyId)
+        assertEquals(4, p.vertices.size)
+        assertEquals(0.51f, p.centroid.first, 1e-4f)
+        assertEquals(0.14f, p.centroid.second, 1e-4f)
+        assertEquals(0.18f, p.rotationRad, 1e-4f)
+        assertEquals(0.85f, p.flickBoundaries[0], 1e-4f)
     }
 }

@@ -30,6 +30,7 @@ pub unsafe fn dot_f32_neon(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
+/// 4-row unrolled F32 NEON GEMV reusing `x` loads across 4 weight rows.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn gemv_f32_neon_range(
     w: &[f32],
@@ -39,8 +40,65 @@ pub unsafe fn gemv_f32_neon_range(
     row_start: usize,
     row_end: usize,
 ) {
-    for r in row_start..row_end {
+    let mut r = row_start;
+    let xp = x.as_ptr();
+    while r + 4 <= row_end {
+        let w0 = w.as_ptr().add(r * cols);
+        let w1 = w.as_ptr().add((r + 1) * cols);
+        let w2 = w.as_ptr().add((r + 2) * cols);
+        let w3 = w.as_ptr().add((r + 3) * cols);
+        let mut a0 = vdupq_n_f32(0.0);
+        let mut a1 = vdupq_n_f32(0.0);
+        let mut a2 = vdupq_n_f32(0.0);
+        let mut a3 = vdupq_n_f32(0.0);
+        let mut b0 = vdupq_n_f32(0.0);
+        let mut b1 = vdupq_n_f32(0.0);
+        let mut b2 = vdupq_n_f32(0.0);
+        let mut b3 = vdupq_n_f32(0.0);
+        let mut c = 0usize;
+        while c + 8 <= cols {
+            let x0 = vld1q_f32(xp.add(c));
+            let x1 = vld1q_f32(xp.add(c + 4));
+            a0 = vfmaq_f32(a0, vld1q_f32(w0.add(c)), x0);
+            b0 = vfmaq_f32(b0, vld1q_f32(w0.add(c + 4)), x1);
+            a1 = vfmaq_f32(a1, vld1q_f32(w1.add(c)), x0);
+            b1 = vfmaq_f32(b1, vld1q_f32(w1.add(c + 4)), x1);
+            a2 = vfmaq_f32(a2, vld1q_f32(w2.add(c)), x0);
+            b2 = vfmaq_f32(b2, vld1q_f32(w2.add(c + 4)), x1);
+            a3 = vfmaq_f32(a3, vld1q_f32(w3.add(c)), x0);
+            b3 = vfmaq_f32(b3, vld1q_f32(w3.add(c + 4)), x1);
+            c += 8;
+        }
+        while c + 4 <= cols {
+            let x0 = vld1q_f32(xp.add(c));
+            a0 = vfmaq_f32(a0, vld1q_f32(w0.add(c)), x0);
+            a1 = vfmaq_f32(a1, vld1q_f32(w1.add(c)), x0);
+            a2 = vfmaq_f32(a2, vld1q_f32(w2.add(c)), x0);
+            a3 = vfmaq_f32(a3, vld1q_f32(w3.add(c)), x0);
+            c += 4;
+        }
+        let mut s0 = hsum_f32x4(vaddq_f32(a0, b0));
+        let mut s1 = hsum_f32x4(vaddq_f32(a1, b1));
+        let mut s2 = hsum_f32x4(vaddq_f32(a2, b2));
+        let mut s3 = hsum_f32x4(vaddq_f32(a3, b3));
+        while c < cols {
+            let xv = *xp.add(c);
+            s0 += *w0.add(c) * xv;
+            s1 += *w1.add(c) * xv;
+            s2 += *w2.add(c) * xv;
+            s3 += *w3.add(c) * xv;
+            c += 1;
+        }
+        let o = r - row_start;
+        out[o] = s0;
+        out[o + 1] = s1;
+        out[o + 2] = s2;
+        out[o + 3] = s3;
+        r += 4;
+    }
+    while r < row_end {
         out[r - row_start] = dot_f32_neon(&w[r * cols..(r + 1) * cols], x);
+        r += 1;
     }
 }
 
@@ -103,6 +161,44 @@ pub unsafe fn gemv_q8_dotprod_range(
         }
         out[r - row_start] = s;
         r += 1;
+    }
+}
+
+/// 4-token batched Q8×Q8 DotProd GEMM reusing each quantized weight load across up to 4 tokens.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "dotprod")]
+pub unsafe fn gemm_q8_dotprod_batch4(
+    w: &Q8Matrix,
+    x_scales: &[&[f32]],
+    x_qs: &[&[i8]],
+    outs: &mut [&mut [f32]],
+    row_start: usize,
+    row_end: usize,
+) {
+    let nt = x_scales.len();
+    let bpr = w.blocks_per_row;
+    let padded = bpr * Q8_BLOCK_SIZE;
+    let z = vdupq_n_s32(0);
+    for r in row_start..row_end {
+        let ws = w.scales.as_ptr().add(r * bpr);
+        let wq = w.qs.as_ptr().add(r * padded);
+        let mut sums = [0.0f32; 4];
+        for b in 0..bpr {
+            let off = b * Q8_BLOCK_SIZE;
+            let w0 = vld1q_s8(wq.add(off));
+            let w1 = vld1q_s8(wq.add(off + 16));
+            let w_sc = *ws.add(b);
+            for t in 0..nt {
+                let xq = x_qs[t].as_ptr().add(off);
+                let d0 = vdotq_s32(z, w0, vld1q_s8(xq));
+                let d1 = vdotq_s32(d0, w1, vld1q_s8(xq.add(16)));
+                sums[t] += (vaddvq_s32(d1) as f32) * (w_sc * *x_scales[t].get_unchecked(b));
+            }
+        }
+        let o = r - row_start;
+        for t in 0..nt {
+            outs[t][o] = sums[t];
+        }
     }
 }
 

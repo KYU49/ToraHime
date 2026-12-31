@@ -8,7 +8,9 @@ import android.os.Bundle
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -17,43 +19,39 @@ import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import icu.ejapon.torahime.R
-import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.EngineMode
-import icu.ejapon.torahime.model.FlickDirection
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 寅姫 (ToraHime) Settings & Calibration Activity:
- * - Enable/select IME
- * - Runtime engine mode switcher (Hybrid / MitsumeOnly / NagamochiOnly / LexiconOnly)
- * - In-app Hugging Face model downloader (Mitsume & Nagamochi)
- * - Declarative JSON layout switcher/editor + 12-key empty flick slot customizer
- * - Interactive 12-key Power-Voronoi & flick-angle distortion calibrator
- * - History / privacy controls
+ * Clean, card-based settings home for 寅姫 (ToraHime):
+ * - True Android 15 edge-to-edge layout
+ * - Readiness banner refreshed in `onResume()`
+ * - 1-tap recommended model bundle (Mitsume v1 Nano + Nagamochi v1 Q5_K_M); XSmall tucked into collapsed advanced section
+ * - Dedicated visual sub-screens for flick slot editing and guided typing distortion auto-calibration
+ * - Raw JSON layout editors tucked cleanly inside a collapsed advanced section
  */
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var prefs: PrefsStore
     private lateinit var modelManager: ModelManager
-    private lateinit var calibratorView: DistortionCalibratorView
-    private lateinit var selectedKeyLabel: TextView
-    private lateinit var scaleXBar: SeekBar
-    private lateinit var scaleYBar: SeekBar
-    private lateinit var rotBar: SeekBar
-    private lateinit var weightBar: SeekBar
-    private lateinit var deadzoneBar: SeekBar
-    private var suppressSliderCallback = false
+    private lateinit var statusBanner: TextView
+    private lateinit var modelCardsHost: LinearLayout
+    private lateinit var bundleBtn: Button
+    private lateinit var bundleStatus: TextView
+    private lateinit var bundleBar: ProgressBar
+    private lateinit var advancedModelHost: LinearLayout
+    private lateinit var warpedSwitch: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,51 +61,331 @@ class SettingsActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_bg))
             val p = dp(16)
-            setPadding(p, p, p, dp(32))
+            setPadding(p, dp(14), p, dp(32))
         }
 
+        // Title
         root.addView(TextView(this).apply {
             text = getString(R.string.settings_title)
-            textSize = 22f
+            textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
         })
-        root.addView(sectionCaption("Pure Rust SIMD 変換エンジン（Mitsume × Nagamochi）"))
+        root.addView(caption("Pure Rust + SIMD 日本語キーボード（Mitsume × Nagamochi）"))
 
-        addImeSetupSection(root)
-        addEngineModeSection(root)
-        addModelManagerSection(root)
-        addLayoutAndFlickSection(root)
-        addDistortionSection(root)
-        addHistoryPrivacySection(root)
+        // Readiness banner
+        statusBanner = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+        }
+        root.addView(statusBanner, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
 
-        setContentView(ScrollView(this).apply {
-            fitsSystemWindows = true
+        addGettingStartedCard(root)
+        addRecommendedModelsCard(root)
+        addEngineModeCard(root)
+        addKeyboardCustomizeCard(root)
+        addHistoryPrivacyCard(root)
+        addAdvancedJsonSection(root)
+
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_bg))
             addView(root)
-        })
+        }
+        setContentView(scroll)
+        EdgeToEdgeHelper.enable(this, scroll)
     }
 
-    private fun addImeSetupSection(parent: LinearLayout) {
-        parent.addView(sectionHeader("1. キーボード有効化"))
+    override fun onResume() {
+        super.onResume()
+        refreshReadinessBanner()
+        if (::warpedSwitch.isInitialized) {
+            warpedSwitch.isChecked = prefs.showWarpedKeycaps
+        }
+        refreshModelUi()
+    }
+
+    private fun refreshReadinessBanner() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        val enabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
+        val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            ?.startsWith("$packageName/") == true
+        val modelsReady = modelManager.isRecommendedReady()
+
+        val (msg, bg, fg) = when {
+            !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
+            !selected -> Triple("あと2ステップ：「キーボードを切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
+            !modelsReady -> Triple("あと1ステップ：下のおすすめモデルセットをダウンロードするとAI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
+            else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
+        }
+        statusBanner.text = msg
+        statusBanner.setTextColor(fg)
+        statusBanner.background = EdgeToEdgeHelper.roundedCard(bg, dp(12).toFloat())
+    }
+
+    private fun addGettingStartedCard(parent: LinearLayout) {
+        val card = makeCard("1. はじめに")
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(Button(this).apply {
             text = "IMEを有効にする"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            setOnClickListener { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
         row.addView(Button(this).apply {
-            text = "入力方法を切替"
+            text = "キーボードを切替"
             setOnClickListener {
                 val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 imm?.showInputMethodPicker()
             }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        parent.addView(row)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        card.addView(row)
+
+        val testField = EditText(this).apply {
+            hint = "ここで入力テストできます"
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_bar_bg),
+                dp(10).toFloat()
+            )
+        }
+        card.addView(testField, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+
+        card.addView(caption("操作のヒント：左下の「あa」タップで12キー日本語⇄英語、長押しでQWERTY。他のキーボードへは変換バーの「🌐」から切替できます。"))
+        parent.addView(card, cardLayoutParams())
     }
 
-    private fun addEngineModeSection(parent: LinearLayout) {
-        parent.addView(sectionHeader("2. 変換エンジンモード"))
+    private fun addRecommendedModelsCard(parent: LinearLayout) {
+        val card = makeCard("2. AI変換モデル（迷ったらおすすめセット）")
+        card.addView(caption("初回は「Mitsume v1 Nano + Nagamochi v1 Q5_K_M」の2つ（合計 約95 MB）を入れれば、高速変換と文脈・履歴学習の両方が使えます。重みはGit/APKに含めず端末内に直接保存されます。"))
+
+        bundleBtn = Button(this).apply {
+            text = "おすすめセットをまとめてダウンロード（約95 MB）"
+            setOnClickListener { downloadRecommendedBundle() }
+        }
+        bundleStatus = TextView(this).apply {
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        bundleBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        card.addView(bundleBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        card.addView(bundleStatus)
+        card.addView(bundleBar)
+
+        modelCardsHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        card.addView(modelCardsHost, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        // Collapsed advanced model section (XSmall)
+        val advToggle = TextView(this).apply {
+            text = "▶ 上級者向けモデル（XSmall）"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+            setPadding(dp(2), dp(12), dp(2), dp(4))
+        }
+        advancedModelHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        advToggle.setOnClickListener {
+            val open = advancedModelHost.visibility != View.VISIBLE
+            advancedModelHost.visibility = if (open) View.VISIBLE else View.GONE
+            advToggle.text = if (open) "▼ 上級者向けモデル（XSmall）" else "▶ 上級者向けモデル（XSmall）"
+        }
+        card.addView(advToggle)
+        card.addView(advancedModelHost)
+
+        parent.addView(card, cardLayoutParams())
+        refreshModelUi()
+    }
+
+    private fun refreshModelUi() {
+        if (!::modelCardsHost.isInitialized) return
+        val ready = modelManager.isRecommendedReady()
+        bundleBtn.text = if (ready) "おすすめセットを再読み込み" else "おすすめセットをまとめてダウンロード（約95 MB）"
+        bundleStatus.text = if (ready) "おすすめセット：準備完了（Nano + Nagamochi）" else "おすすめセット：未完了"
+
+        modelCardsHost.removeAllViews()
+        for (spec in modelManager.recommendedModels()) {
+            modelCardsHost.addView(buildModelRow(spec))
+        }
+        advancedModelHost.removeAllViews()
+        for (spec in modelManager.advancedModels()) {
+            advancedModelHost.addView(buildModelRow(spec))
+        }
+    }
+
+    private fun buildModelRow(spec: ModelSpec): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_bar_bg),
+                dp(10).toFloat()
+            )
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(TextView(this).apply {
+            text = "${spec.title}（${spec.sizeHint}）"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        titleRow.addView(TextView(this).apply {
+            text = spec.roleBadge
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_accent_fg))
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_key_accent_bg),
+                dp(8).toFloat()
+            )
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        })
+        box.addView(titleRow)
+        box.addView(caption(spec.description))
+
+        val status = TextView(this).apply {
+            text = if (modelManager.isDownloaded(spec)) "状態：ダウンロード済み" else "状態：未ダウンロード"
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            visibility = View.GONE
+        }
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val actionBtn = Button(this).apply {
+            text = if (modelManager.isDownloaded(spec)) "読み込み" else "ダウンロード"
+            setOnClickListener {
+                if (modelManager.isDownloaded(spec)) {
+                    loadModelIntoNative(spec)
+                    return@setOnClickListener
+                }
+                isEnabled = false
+                bar.visibility = View.VISIBLE
+                lifecycleScope.launch {
+                    val res = modelManager.download(spec) { file, pct ->
+                        runOnUiThread {
+                            status.text = "取得中：$file ($pct%)"
+                            bar.progress = pct
+                        }
+                    }
+                    isEnabled = true
+                    bar.visibility = View.GONE
+                    res.onSuccess {
+                        loadModelIntoNative(spec)
+                        refreshModelUi()
+                        refreshReadinessBanner()
+                    }.onFailure { e ->
+                        status.text = "失敗：${e.message}"
+                        toast("ダウンロード失敗：${e.message}")
+                    }
+                }
+            }
+        }
+        val delBtn = Button(this).apply {
+            text = "削除"
+            isEnabled = modelManager.isDownloaded(spec)
+            setOnClickListener {
+                modelManager.delete(spec)
+                refreshModelUi()
+                refreshReadinessBanner()
+            }
+        }
+        btnRow.addView(actionBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f).apply { marginEnd = dp(4) })
+        btnRow.addView(delBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        box.addView(status)
+        box.addView(bar)
+        box.addView(btnRow)
+
+        return box.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+    }
+
+    private fun downloadRecommendedBundle() {
+        val specs = modelManager.recommendedModels()
+        if (modelManager.isRecommendedReady()) {
+            specs.forEach { loadModelIntoNative(it) }
+            toast("おすすめセットを読み込みました")
+            return
+        }
+        bundleBtn.isEnabled = false
+        bundleBar.visibility = View.VISIBLE
+        bundleBar.progress = 0
+        lifecycleScope.launch {
+            var okAll = true
+            for ((idx, spec) in specs.withIndex()) {
+                if (modelManager.isDownloaded(spec)) {
+                    loadModelIntoNative(spec)
+                    continue
+                }
+                val res = modelManager.download(spec) { file, pct ->
+                    runOnUiThread {
+                        val overall = ((idx * 100) + pct) / specs.size
+                        bundleStatus.text = "取得中：${spec.title} / $file ($pct%)"
+                        bundleBar.progress = overall
+                    }
+                }
+                if (res.isSuccess) {
+                    loadModelIntoNative(spec)
+                } else {
+                    okAll = false
+                    bundleStatus.text = "失敗：${spec.title} (${res.exceptionOrNull()?.message})"
+                    toast("失敗：${res.exceptionOrNull()?.message}")
+                    break
+                }
+            }
+            bundleBtn.isEnabled = true
+            bundleBar.visibility = View.GONE
+            refreshModelUi()
+            refreshReadinessBanner()
+            if (okAll) toast("おすすめセットの準備が完了しました！")
+        }
+    }
+
+    private fun loadModelIntoNative(spec: ModelSpec) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            if (!ToraHimeNative.ensureLoaded()) return@launch
+            val dir = modelManager.modelDir(spec)
+            val ok = if (spec.isNagamochiGguf) {
+                ToraHimeNative.loadNagamochiGguf("${dir.absolutePath}/model-Q5_K_M.gguf", true)
+            } else {
+                ToraHimeNative.loadMitsume(dir.absolutePath)
+            }
+            withContext(Dispatchers.Main) {
+                toast(if (ok) "${spec.title} を読み込みました" else "${spec.title} の読み込みに失敗")
+            }
+        }
+    }
+
+    private fun addEngineModeCard(parent: LinearLayout) {
+        val card = makeCard("3. 変換モード")
         val rg = RadioGroup(this)
         val current = prefs.engineMode
         for (mode in EngineMode.entries) {
@@ -119,371 +397,225 @@ class SettingsActivity : AppCompatActivity() {
                     if (ToraHimeNative.ensureLoaded()) {
                         ToraHimeNative.setMode(mode.wireName)
                     }
-                    toast("モード変更: ${mode.displayLabel}")
                 }
             }
             rg.addView(rb)
         }
-        parent.addView(rg)
+        card.addView(rg)
+        parent.addView(card, cardLayoutParams())
     }
 
-    private fun addModelManagerSection(parent: LinearLayout) {
-        parent.addView(sectionHeader("3. 変換モデル管理（Hugging Face）"))
-        parent.addView(sectionCaption("モデル重みはGit/APKに含めず、端末内に直接ダウンロードします。"))
-        for (spec in modelManager.availableModels) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                setBackgroundColor(0x14808080)
-            }
-            val title = TextView(this).apply {
-                text = "${spec.title} (${spec.sizeHint})"
-                textSize = 15f
-                typeface = Typeface.DEFAULT_BOLD
-            }
-            val license = sectionCaption(spec.licenseNote)
-            val status = TextView(this).apply {
-                text = if (modelManager.isDownloaded(spec)) "状態: ダウンロード済み" else "状態: 未ダウンロード"
-                textSize = 12f
-            }
-            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 100
-                visibility = ProgressBar.GONE
-            }
-            val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val dlBtn = Button(this).apply {
-                text = if (modelManager.isDownloaded(spec)) "読み込み" else "ダウンロード"
-                setOnClickListener {
-                    if (modelManager.isDownloaded(spec)) {
-                        loadModelIntoNative(spec)
-                        return@setOnClickListener
-                    }
-                    isEnabled = false
-                    bar.visibility = ProgressBar.VISIBLE
-                    lifecycleScope.launch {
-                        val res = modelManager.download(spec) { file, pct ->
-                            runOnUiThread {
-                                status.text = "取得中: $file ($pct%)"
-                                bar.progress = pct
-                            }
-                        }
-                        isEnabled = true
-                        bar.visibility = ProgressBar.GONE
-                        res.onSuccess {
-                            status.text = "状態: ダウンロード済み"
-                            text = "読み込み"
-                            loadModelIntoNative(spec)
-                        }.onFailure { e ->
-                            status.text = "失敗: ${e.message}"
-                            toast("ダウンロード失敗: ${e.message}")
-                        }
+    private fun addKeyboardCustomizeCard(parent: LinearLayout) {
+        val card = makeCard("4. キーボードのカスタマイズ")
+
+        card.addView(caption("QWERTY 配列プリセット"))
+        val presetNames = listOf("標準 (日本語 / EN)", "ワイドスペース")
+        val presetFiles = listOf("default_qwerty.json", "compact_qwerty.json")
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, presetNames)
+            val idx = presetFiles.indexOf(prefs.activeQwertyPreset).coerceAtLeast(0)
+            setSelection(idx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = presetFiles[pos]
+                    if (prefs.activeQwertyPreset != chosen) {
+                        prefs.activeQwertyPreset = chosen
+                        prefs.customQwertyLayoutJson = null
+                        val json = prefs.loadQwertyLayoutJson()
+                        ToraHimeNative.setLayoutJson("qwerty", json)
                     }
                 }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
             }
-            val delBtn = Button(this).apply {
-                text = "削除"
-                setOnClickListener {
-                    modelManager.delete(spec)
-                    status.text = "状態: 未ダウンロード"
-                    dlBtn.text = "ダウンロード"
+        }
+        card.addView(spinner)
+
+        warpedSwitch = Switch(this).apply {
+            text = "キーボードに歪んだ枠と文字の傾きを表示"
+            isChecked = prefs.showWarpedKeycaps
+            setPadding(0, dp(10), 0, dp(6))
+            setOnCheckedChangeListener { _, checked -> prefs.showWarpedKeycaps = checked }
+        }
+        card.addView(warpedSwitch)
+
+        card.addView(menuRow(
+            title = "フリックの空き枠カスタム",
+            subtitle = "空いているフリック方向に記号や文字を視覚的に割り当て"
+        ) {
+            startActivity(Intent(this, FlickSlotEditorActivity::class.java))
+        })
+        card.addView(menuRow(
+            title = "フリックの歪み自動調整",
+            subtitle = "指定された文字を入力するだけで外枠の形と傾きを自動設定"
+        ) {
+            startActivity(Intent(this, DistortionCalibratorActivity::class.java))
+        })
+
+        parent.addView(card, cardLayoutParams())
+    }
+
+    private fun addHistoryPrivacyCard(parent: LinearLayout) {
+        val card = makeCard("5. 履歴とプライバシー")
+        val incogSwitch = Switch(this).apply {
+            text = "シークレットモード（変換履歴を学習しない）"
+            isChecked = prefs.incognitoMode
+            setOnCheckedChangeListener { _, checked ->
+                prefs.incognitoMode = checked
+                if (ToraHimeNative.ensureLoaded()) {
+                    ToraHimeNative.setIncognito(checked)
                 }
             }
-            btnRow.addView(dlBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f))
-            btnRow.addView(delBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            card.addView(title)
-            card.addView(license)
-            card.addView(status)
-            card.addView(bar)
-            card.addView(btnRow)
-            parent.addView(card, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) })
         }
-    }
-
-    private fun loadModelIntoNative(spec: ModelSpec) {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val ok = if (ToraHimeNative.ensureLoaded()) {
-                if (spec.isNagamochiGguf) {
-                    val file = java.io.File(modelManager.modelDir(spec), "model-Q5_K_M.gguf")
-                    ToraHimeNative.loadNagamochiGguf(file.absolutePath, true)
-                } else {
-                    ToraHimeNative.loadMitsume(modelManager.modelDir(spec).absolutePath)
+        card.addView(incogSwitch)
+        card.addView(Button(this).apply {
+            text = "変換履歴とキャッシュを消去"
+            setOnClickListener {
+                if (ToraHimeNative.ensureLoaded()) {
+                    ToraHimeNative.clearHistory()
+                    toast("変換履歴とキャッシュを消去しました")
                 }
-            } else false
-            withContext(Dispatchers.Main) {
-                toast(if (ok) "${spec.title} を読み込みました" else "${spec.title} の読み込みに失敗")
             }
-        }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        parent.addView(card, cardLayoutParams())
     }
 
-    private fun addLayoutAndFlickSection(parent: LinearLayout) {
-        parent.addView(sectionHeader("4. 配列プリセット・JSON編集・空きフリック割当"))
-
-        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        presetRow.addView(Button(this).apply {
-            text = "QWERTY: 標準"
-            setOnClickListener {
-                prefs.activeQwertyPreset = "default_qwerty.json"
-                prefs.customQwertyLayoutJson = null
-                val j = prefs.loadQwertyLayoutJson()
-                if (ToraHimeNative.ensureLoaded()) ToraHimeNative.setLayoutJson("qwerty", j)
-                toast("QWERTYをGboard標準に設定")
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        presetRow.addView(Button(this).apply {
-            text = "QWERTY: コンパクト"
-            setOnClickListener {
-                prefs.activeQwertyPreset = "compact_qwerty.json"
-                prefs.customQwertyLayoutJson = null
-                val j = prefs.loadQwertyLayoutJson()
-                if (ToraHimeNative.ensureLoaded()) ToraHimeNative.setLayoutJson("qwerty", j)
-                toast("QWERTYをコンパクト配列に設定")
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        parent.addView(presetRow)
-
-        val jsonRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        jsonRow.addView(Button(this).apply {
-            text = "12キー JSON編集"
-            setOnClickListener { openLayoutJsonEditor("12key") }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        jsonRow.addView(Button(this).apply {
-            text = "QWERTY JSON編集"
-            setOnClickListener { openLayoutJsonEditor("qwerty") }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        parent.addView(jsonRow)
-
-        // Empty flick slot assigner
-        parent.addView(sectionCaption("12キー空きフリック割り当て（例: や左/右、わ下、゛゜小）"))
-        val spec12 = ConversionStateParser.parseLayout(prefs.load12KeyLayoutJson())
-        val keySpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@SettingsActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                spec12.keys.map { "${it.label} (${it.id})" }
+    private fun addAdvancedJsonSection(parent: LinearLayout) {
+        val toggle = TextView(this).apply {
+            text = "▶ 上級者向け設定（配列JSONを直接編集）"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+            setPadding(dp(6), dp(14), dp(6), dp(8))
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_key_bg),
+                dp(14).toFloat()
             )
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        val dirs = listOf(FlickDirection.LEFT, FlickDirection.UP, FlickDirection.RIGHT, FlickDirection.DOWN)
-        val dirSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@SettingsActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                dirs.map { "${it.jaLabel} (${it.jsonKey})" }
-            )
+        body.addView(caption("通常は上のカスタマイズ画面で十分です。配列データを直接インポート/編集したい場合のみ使ってください。"))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Button(this).apply {
+            text = "12キー JSON"
+            setOnClickListener { openJsonEditor("12key") }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row.addView(Button(this).apply {
+            text = "QWERTY JSON"
+            setOnClickListener { openJsonEditor("qwerty") }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        body.addView(row)
+
+        toggle.setOnClickListener {
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            toggle.text = if (open) "▼ 上級者向け設定（配列JSONを直接編集）" else "▶ 上級者向け設定（配列JSONを直接編集）"
         }
-        val input = EditText(this).apply {
-            hint = "割り当てる文字（空欄で解除）"
-        }
-        val assignBtn = Button(this).apply {
-            text = "フリック枠に保存"
-            setOnClickListener {
-                val key = spec12.keys.getOrNull(keySpinner.selectedItemPosition) ?: return@setOnClickListener
-                val dir = dirs.getOrNull(dirSpinner.selectedItemPosition) ?: return@setOnClickListener
-                val txt = input.text?.toString()
-                val updated = ConversionStateParser.assignFlickSlotInJson(
-                    prefs.load12KeyLayoutJson(), key.id, dir, txt.takeIf { !it.isNullOrEmpty() }
-                )
-                prefs.custom12KeyLayoutJson = updated
-                if (ToraHimeNative.ensureLoaded()) ToraHimeNative.setLayoutJson("12key", updated)
-                toast("${key.label}・${dir.jaLabel} -> ${if (txt.isNullOrEmpty()) "解除" else txt}")
-            }
-        }
-        parent.addView(keySpinner)
-        parent.addView(dirSpinner)
-        parent.addView(input)
-        parent.addView(assignBtn)
+        parent.addView(toggle)
+        parent.addView(body)
     }
 
-    private fun openLayoutJsonEditor(kind: String) {
+    private fun openJsonEditor(kind: String) {
         val current = if (kind == "qwerty") prefs.loadQwertyLayoutJson() else prefs.load12KeyLayoutJson()
-        val editor = EditText(this).apply {
+        val edit = EditText(this).apply {
             setText(current)
             textSize = 11f
-            typeface = Typeface.MONOSPACE
-            minLines = 12
+            setHorizontallyScrolling(true)
         }
         AlertDialog.Builder(this)
-            .setTitle(if (kind == "qwerty") "QWERTY配列 JSON" else "12キー配列 JSON")
-            .setView(ScrollView(this).apply { addView(editor) })
-            .setPositiveButton("保存") { _, _ ->
-                val text = editor.text.toString()
-                runCatching { ConversionStateParser.parseLayout(text) }.onSuccess {
-                    if (kind == "qwerty") prefs.customQwertyLayoutJson = text else prefs.custom12KeyLayoutJson = text
-                    if (ToraHimeNative.ensureLoaded()) ToraHimeNative.setLayoutJson(kind, text)
-                    toast("レイアウトを保存しました")
-                }.onFailure { e ->
-                    toast("JSONエラー: ${e.message}")
+            .setTitle("${kind} 配列JSON編集")
+            .setView(edit)
+            .setPositiveButton("適用") { _, _ ->
+                val raw = edit.text.toString()
+                if (ToraHimeNative.setLayoutJson(kind, raw)) {
+                    if (kind == "qwerty") prefs.customQwertyLayoutJson = raw else prefs.custom12KeyLayoutJson = raw
+                    toast("配列JSONを保存しました")
+                } else {
+                    toast("JSON形式が正しくありません")
                 }
             }
-            .setNeutralButton("初期値へ戻す") { _, _ ->
+            .setNeutralButton("リセット") { _, _ ->
                 if (kind == "qwerty") prefs.customQwertyLayoutJson = null else prefs.custom12KeyLayoutJson = null
-                val def = if (kind == "qwerty") prefs.loadQwertyLayoutJson() else prefs.load12KeyLayoutJson()
-                if (ToraHimeNative.ensureLoaded()) ToraHimeNative.setLayoutJson(kind, def)
+                val fresh = if (kind == "qwerty") prefs.loadQwertyLayoutJson() else prefs.load12KeyLayoutJson()
+                ToraHimeNative.setLayoutJson(kind, fresh)
                 toast("初期配列に戻しました")
             }
             .setNegativeButton("キャンセル", null)
             .show()
     }
 
-    private fun addDistortionSection(parent: LinearLayout) {
-        parent.addView(sectionHeader("5. 12キー形状・フリック方向歪み設定"))
-        parent.addView(sectionCaption("キーをタップで選択・ドラッグで中心移動、オレンジの丸をドラッグでフリック方向境界を歪ませます。"))
-
-        val spec12 = ConversionStateParser.parseLayout(prefs.load12KeyLayoutJson())
-        val currentDist = prefs.distortionJson
-            ?: (if (ToraHimeNative.ensureLoaded()) ToraHimeNative.getDistortionJson() else "{}")
-        val polys = if (ToraHimeNative.ensureLoaded()) {
-            ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
-        } else emptyList()
-
-        selectedKeyLabel = TextView(this).apply {
-            text = "選択中キー: -"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        calibratorView = DistortionCalibratorView(this).apply {
-            onSelectionChanged = { keyId, data ->
-                selectedKeyLabel.text = "選択中キー: ${spec12.findKey(keyId)?.label ?: keyId} ($keyId)"
-                syncSlidersFrom(data)
-            }
-            onDistortionChanged = { json ->
-                prefs.distortionJson = json
-                if (ToraHimeNative.ensureLoaded()) {
-                    ToraHimeNative.setDistortionJson(json)
-                    val updatedPolys = ConversionStateParser.parsePolygons(
-                        ToraHimeNative.getDistortionPolygonsJson(60, 40)
-                    )
-                    updatePolygons(updatedPolys)
-                }
-            }
-        }
-        parent.addView(selectedKeyLabel)
-        parent.addView(calibratorView, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(240)
-        ).apply { topMargin = dp(6); bottomMargin = dp(8) })
-
-        scaleXBar = addSlider(parent, "横スケール (Scale X)") { p ->
-            calibratorView.updateSelectedDistortion { it.scaleX = 0.6f + p / 100f }
-        }
-        scaleYBar = addSlider(parent, "縦スケール (Scale Y)") { p ->
-            calibratorView.updateSelectedDistortion { it.scaleY = 0.6f + p / 100f }
-        }
-        rotBar = addSlider(parent, "回転 (Rotation)") { p ->
-            calibratorView.updateSelectedDistortion { it.rotationRad = (p - 50) / 50f * 0.6f }
-        }
-        weightBar = addSlider(parent, "領域の広さ (Voronoi Weight)") { p ->
-            calibratorView.updateSelectedDistortion { it.voronoiWeight = (p - 50) / 50f * 0.02f }
-        }
-        deadzoneBar = addSlider(parent, "フリック判定距離 (Deadzone)") { p ->
-            calibratorView.updateSelectedDistortion { it.deadzoneRadius = 0.015f + p / 100f * 0.105f }
-        }
-        calibratorView.bind(spec12, currentDist, polys)
-
-        parent.addView(Switch(this).apply {
-            text = "オンライン自動適応（EMA）"
-            isChecked = calibratorView.getAdaptive()
-            setOnCheckedChangeListener { _, checked -> calibratorView.setAdaptive(checked) }
-        })
-        parent.addView(Switch(this).apply {
-            text = "歪みセル境界をキーボード上に表示"
-            isChecked = prefs.showWarpedKeycaps
-            setOnCheckedChangeListener { _, checked -> prefs.showWarpedKeycaps = checked }
-        })
-        parent.addView(Button(this).apply {
-            text = "歪み設定をリセット"
-            setOnClickListener {
-                val resetJson = if (ToraHimeNative.ensureLoaded()) ToraHimeNative.resetDistortion() else "{}"
-                prefs.distortionJson = resetJson
-                val p = if (ToraHimeNative.ensureLoaded()) {
-                    ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
-                } else emptyList()
-                calibratorView.bind(spec12, resetJson, p)
-                toast("歪み設定を初期化しました")
-            }
-        })
-    }
-
-    private fun syncSlidersFrom(d: KeyDistortionData) {
-        suppressSliderCallback = true
-        scaleXBar.progress = ((d.scaleX - 0.6f) * 100f).toInt().coerceIn(0, 100)
-        scaleYBar.progress = ((d.scaleY - 0.6f) * 100f).toInt().coerceIn(0, 100)
-        rotBar.progress = (d.rotationRad / 0.6f * 50f + 50f).toInt().coerceIn(0, 100)
-        weightBar.progress = (d.voronoiWeight / 0.02f * 50f + 50f).toInt().coerceIn(0, 100)
-        deadzoneBar.progress = ((d.deadzoneRadius - 0.015f) / 0.105f * 100f).toInt().coerceIn(0, 100)
-        suppressSliderCallback = false
-    }
-
-    private fun addSlider(parent: LinearLayout, label: String, onChange: (Int) -> Unit): SeekBar {
-        val row = LinearLayout(this).apply {
+    private fun menuRow(title: String, subtitle: String, onClick: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_bar_bg),
+                dp(12).toFloat()
+            )
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setOnClickListener { onClick() }
+            val textCol = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(TextView(this@SettingsActivity).apply {
+                text = title
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+            })
+            textCol.addView(TextView(this@SettingsActivity).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+            })
+            addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(TextView(this@SettingsActivity).apply {
+                text = "›"
+                textSize = 24f
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+                setPadding(dp(8), 0, 0, 0)
+            })
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
         }
-        row.addView(TextView(this).apply {
-            text = label
-            textSize = 12f
-        }, LinearLayout.LayoutParams(dp(150), LinearLayout.LayoutParams.WRAP_CONTENT))
-        val bar = SeekBar(this).apply {
-            max = 100
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser && !suppressSliderCallback) onChange(progress)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
-                override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+    }
+
+    private fun makeCard(title: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_key_bg),
+                dp(16).toFloat()
+            )
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            addView(TextView(this@SettingsActivity).apply {
+                text = title
+                textSize = 16.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+                setPadding(0, 0, 0, dp(6))
             })
         }
-        row.addView(bar, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        parent.addView(row)
-        return bar
     }
 
-    private fun addHistoryPrivacySection(parent: LinearLayout) {
-        parent.addView(sectionHeader("6. 履歴・プライバシー"))
-        parent.addView(Switch(this).apply {
-            text = "シークレットモード（Nagamochi学習停止）"
-            isChecked = prefs.incognitoMode
-            setOnCheckedChangeListener { _, checked ->
-                prefs.incognitoMode = checked
-                if (ToraHimeNative.ensureLoaded()) ToraHimeNative.setIncognito(checked)
-            }
-        })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = "直前の確定を戻す"
-            setOnClickListener {
-                val ok = ToraHimeNative.ensureLoaded() && ToraHimeNative.undoLastCommit()
-                toast(if (ok) "直前の確定履歴を巻き戻しました" else "戻せる履歴がありません")
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(Button(this).apply {
-            text = "履歴を全消去"
-            setOnClickListener {
-                if (ToraHimeNative.ensureLoaded()) ToraHimeNative.clearHistory()
-                toast("Nagamochi履歴を消去しました")
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        parent.addView(row)
-    }
+    private fun cardLayoutParams() = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    ).apply { topMargin = dp(12) }
 
-    private fun sectionHeader(title: String): TextView = TextView(this).apply {
-        text = title
-        textSize = 17f
-        typeface = Typeface.DEFAULT_BOLD
-        setPadding(0, dp(18), 0, dp(6))
-    }
-
-    private fun sectionCaption(msg: String): TextView = TextView(this).apply {
-        text = msg
-        textSize = 12f
-        alpha = 0.78f
+    private fun caption(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12.5f
+        setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
         setPadding(0, dp(2), 0, dp(6))
     }
 
-    private fun toast(msg: String) {
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()

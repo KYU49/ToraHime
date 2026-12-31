@@ -540,7 +540,7 @@
     },
     {
       "id": "globe",
-      "label": "🌐",
+      "label": "あa",
       "sub_label": null,
       "rect": {
         "x": 0.0,
@@ -554,7 +554,7 @@
       },
       "long_press": {
         "type": "custom_command",
-        "value": "ime_picker"
+        "value": "switch_12key"
       },
       "flick": null
     },

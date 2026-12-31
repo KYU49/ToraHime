@@ -142,5 +142,11 @@ data class LiveConversionState(
 
 data class KeyPolygon(
     val keyId: String,
-    val points: List<Pair<Float, Float>>
-)
+    val centroid: Pair<Float, Float>,
+    val vertices: List<Pair<Float, Float>>,
+    val flickBoundaries: FloatArray = floatArrayOf(0.785398f, 2.356194f, -2.356194f, -0.785398f),
+    val rotationRad: Float = 0f
+) {
+    /** Backwards-compatible alias for vertex list. */
+    val points: List<Pair<Float, Float>> get() = vertices
+}

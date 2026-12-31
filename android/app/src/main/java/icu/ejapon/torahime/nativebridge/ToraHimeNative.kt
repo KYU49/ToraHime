@@ -34,9 +34,14 @@ object ToraHimeNative {
 
     external fun updateContext(left: String, right: String)
     external fun appendKana(text: String): String
+    external fun appendKanaFast(text: String): String
     external fun appendRomaji(ch: String): String
+    external fun appendRomajiFast(ch: String): String
     external fun backspace(): String
+    external fun backspaceFast(): String
     external fun cycleModifier(): String
+    external fun cycleModifierFast(): String
+    external fun refineLive(): String
     external fun toggleBoundary(displayIdx: Int): String
     external fun segmentCandidates(segIdx: Int): String
     external fun selectCandidate(segIdx: Int, surface: String): String
@@ -56,5 +61,6 @@ object ToraHimeNative {
     external fun setDistortionJson(json: String): Boolean
     external fun resetDistortion(): String
     external fun getDistortionPolygonsJson(gridW: Int, gridH: Int): String
+    external fun fitDistortionFromStrokesJson(strokesJson: String): String
     external fun decodeGlideJson(pointsJson: String): String
 }

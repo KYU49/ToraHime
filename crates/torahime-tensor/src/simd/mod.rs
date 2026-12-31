@@ -315,6 +315,37 @@ pub fn gemm_batch(
                     run_chunk(0, rows);
                 }
             }
+            #[cfg(target_arch = "aarch64")]
+            (PackedWeight::Q8(m), SimdCaps::Aarch64DotProd) => {
+                let bpr = m.blocks_per_row;
+                let padded = bpr * Q8_BLOCK_SIZE;
+                let mut xs_q: Vec<Vec<f32>> = vec![vec![0.0f32; bpr]; take];
+                let mut xq_q: Vec<Vec<i8>> = vec![vec![0i8; padded]; take];
+                for t in 0..take {
+                    quantize_row_q8_0(x_grp[t], &mut xs_q[t], &mut xq_q[t]);
+                }
+                let xs_refs: Vec<&[f32]> = xs_q.iter().map(|v| v.as_slice()).collect();
+                let xq_refs: Vec<&[i8]> = xq_q.iter().map(|v| v.as_slice()).collect();
+                let mut out_ptrs = [0usize; 4];
+                for t in 0..take {
+                    out_ptrs[t] = outs[base + t].as_mut_ptr() as usize;
+                }
+                let run_chunk = |rs: usize, re: usize| unsafe {
+                    let mut refs: Vec<&mut [f32]> = (0..take)
+                        .map(|t| std::slice::from_raw_parts_mut((out_ptrs[t] as *mut f32).add(rs), re - rs))
+                        .collect();
+                    aarch64::gemm_q8_dotprod_batch4(m, &xs_refs, &xq_refs, &mut refs, rs, re);
+                };
+                if let Some(p) = pool {
+                    if p.num_threads() > 1 && rows >= 256 && rows * m.cols >= 64 * 1024 {
+                        p.parallel_for(rows, 256, run_chunk);
+                    } else {
+                        run_chunk(0, rows);
+                    }
+                } else {
+                    run_chunk(0, rows);
+                }
+            }
             _ => {
                 for t in 0..take {
                     gemv(w, x_grp[t], outs[base + t], pool);
