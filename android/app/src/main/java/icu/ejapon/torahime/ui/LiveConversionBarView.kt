@@ -162,11 +162,31 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         } else {
             "上: 読みの区切り(｜) ／ 下: 変換タップ"
         }
-        val shouldScrollRight = state.reading.length > lastReadingLen
+        val shouldScrollRight = state.reading.length > lastReadingLen && state.cursorReadingPos >= state.reading.length
         lastReadingLen = state.reading.length
         textCanvas.clearDeleteSweepPreview()
-        textCanvas.setConversion(state.reading, state.displayText, state.segments)
-        if (shouldScrollRight) {
+        val caretX = textCanvas.setConversion(
+            state.reading,
+            state.displayText,
+            state.segments,
+            state.cursorReadingPos,
+            state.cursorDisplayPos
+        )
+        if (caretX != null) {
+            scrollView.post {
+                val viewW = scrollView.width
+                if (viewW > 0) {
+                    val left = scrollView.scrollX
+                    val right = left + viewW
+                    val margin = dp(24)
+                    if (caretX < left + margin) {
+                        scrollView.scrollTo((caretX - margin).toInt().coerceAtLeast(0), 0)
+                    } else if (caretX > right - margin) {
+                        scrollView.scrollTo((caretX - viewW + margin).toInt().coerceAtLeast(0), 0)
+                    }
+                }
+            }
+        } else if (shouldScrollRight) {
             scrollView.post {
                 scrollView.fullScroll(View.FOCUS_RIGHT)
             }
@@ -212,14 +232,21 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     private data class SegColLayout(
         val colLeft: Float,
         val colRight: Float,
+        val readStart: Int,
+        val readEnd: Int,
+        val displayStart: Int,
+        val displayEnd: Int,
         val readText: String,
         val readStartX: Float,
         val readCharWidths: FloatArray,
-        val surface: String
+        val surface: String,
+        val locked: Boolean
     )
 
     private var readingText: String = ""
     private var displayText: String = ""
+    private var cursorReadingPos: Int = 0
+    private var cursorDisplayPos: Int = 0
     private var segLayouts: List<SegColLayout> = emptyList()
     private var readingSlots: List<ReadingBoundarySlot> = emptyList()
     private var segmentCols: List<SegmentColumnBounds> = emptyList()
@@ -275,6 +302,12 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         strokeWidth = 2.2f * density
         strokeCap = Paint.Cap.ROUND
     }
+    private val lockedUnderlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_accent_fg)
+        alpha = 150
+        strokeWidth = 1.6f * density
+        strokeCap = Paint.Cap.ROUND
+    }
     private val topStripBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x121A73E8
     }
@@ -304,12 +337,65 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     private val gapSnapRadiusPx = 16f * density
     private val segmentTapPadPx = 3.5f * density
 
-    fun setConversion(reading: String, text: String, segs: List<LiveSegment>) {
+    fun setConversion(
+        reading: String,
+        text: String,
+        segs: List<LiveSegment>,
+        cursorR: Int = reading.length,
+        cursorD: Int = text.length
+    ): Float? {
         readingText = reading
         displayText = text
+        cursorReadingPos = cursorR.coerceIn(0, reading.codePointCount(0, reading.length))
+        cursorDisplayPos = cursorD.coerceIn(0, text.codePointCount(0, text.length))
         recomputeLayout(segs)
         requestLayout()
         invalidate()
+        return if (segs.isNotEmpty() && cursorReadingPos < reading.codePointCount(0, reading.length)) {
+            computeReadingCaretX(cursorReadingPos)
+        } else {
+            null
+        }
+    }
+
+    private fun computeReadingCaretX(rPos: Int): Float? {
+        if (segLayouts.isEmpty()) return null
+        if (rPos <= 0) return segLayouts.first().colLeft
+        for ((idx, col) in segLayouts.withIndex()) {
+            if (rPos <= col.readStart) return col.colLeft
+            if (rPos == col.readEnd) {
+                return if (idx < segLayouts.lastIndex) col.colRight + segDividerGap * 0.5f else col.colRight
+            }
+            if (rPos < col.readEnd) {
+                val off = (rPos - col.readStart).coerceIn(0, col.readCharWidths.size)
+                var rx = col.readStartX
+                for (k in 0 until off) {
+                    rx += col.readCharWidths[k]
+                    if (k < col.readCharWidths.size - 1) rx += readingCharGap
+                }
+                return rx - readingCharGap * 0.5f
+            }
+        }
+        return segLayouts.last().colRight
+    }
+
+    private fun computeSurfaceCaretX(dPos: Int): Float? {
+        if (segLayouts.isEmpty()) return null
+        if (dPos <= 0) return segLayouts.first().colLeft
+        for ((idx, col) in segLayouts.withIndex()) {
+            if (dPos <= col.displayStart) return col.colLeft
+            if (dPos == col.displayEnd) {
+                return if (idx < segLayouts.lastIndex) col.colRight + segDividerGap * 0.5f else col.colRight
+            }
+            if (dPos < col.displayEnd) {
+                val sLen = col.surface.length
+                val off = (dPos - col.displayStart).coerceIn(0, sLen)
+                val totalW = surfacePaint.measureText(col.surface)
+                val startX = (col.colLeft + col.colRight) * 0.5f - totalW * 0.5f
+                return startX + surfacePaint.measureText(col.surface, 0, off)
+            }
+        }
+        return segLayouts.last().colRight
     }
 
     fun showDeleteSweepPreview(fullText: String, deleteCharCount: Int, direction: DeleteSweepDirection): Float {
@@ -389,10 +475,15 @@ private class ConversionStripCanvas(context: Context) : View(context) {
                 SegColLayout(
                     colLeft = colLeft,
                     colRight = colRight,
+                    readStart = seg.readingStart,
+                    readEnd = seg.readingEnd,
+                    displayStart = seg.displayStart,
+                    displayEnd = seg.displayEnd,
                     readText = rText,
                     readStartX = readStartX,
                     readCharWidths = charWidths,
-                    surface = seg.surface
+                    surface = seg.surface,
+                    locked = seg.locked
                 )
             )
             cols.add(SegmentColumnBounds(segmentIndex = idx, leftX = colLeft, rightX = colRight))
@@ -480,6 +571,10 @@ private class ConversionStripCanvas(context: Context) : View(context) {
 
             reusableRect.set(col.colLeft, botTop, col.colRight, botBottom)
             canvas.drawRoundRect(reusableRect, 7f * density, 7f * density, segBgPaint)
+            if (col.locked) {
+                val uy = botBottom - 2.2f * density
+                canvas.drawLine(col.colLeft + 4f * density, uy, col.colRight - 4f * density, uy, lockedUnderlinePaint)
+            }
             canvas.drawText(col.surface, (col.colLeft + col.colRight) * 0.5f, surfBase, surfacePaint)
         }
 
@@ -487,6 +582,17 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         for (slot in readingSlots) {
             if (!slot.isExistingDivider) continue
             canvas.drawLine(slot.x, 3.5f * density, slot.x, splitY - 3.5f * density, dividerPaint)
+        }
+
+        // Crisp blue editing caret on both top reading row and bottom surface row when editing mid-phrase.
+        val totalRLen = readingText.codePointCount(0, readingText.length)
+        if (cursorReadingPos < totalRLen) {
+            computeReadingCaretX(cursorReadingPos)?.let { cx ->
+                canvas.drawLine(cx, 2.5f * density, cx, splitY - 2.5f * density, sweepCursorPaint)
+            }
+            computeSurfaceCaretX(cursorDisplayPos)?.let { sx ->
+                canvas.drawLine(sx, botTop + 2f * density, sx, botBottom - 2f * density, sweepCursorPaint)
+            }
         }
     }
 

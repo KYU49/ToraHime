@@ -33,5 +33,10 @@ class DeleteSweepCalculatorTest {
         assertEquals(0, DeleteSweepCalculator.computeDeleteCharCount(text, 22f, step, DeleteSweepDirection.FORWARD))
         assertTrue(DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx = -5f, dyPx = -24f, thresholdPx = 18f))
         assertFalse(DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx = -30f, dyPx = -10f, thresholdPx = 18f))
+        assertTrue(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = -24f, dyPx = -6f, thresholdPx = 16f))
+        assertTrue(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = -20f, dyPx = 10f, thresholdPx = 16f))
+        assertFalse(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = -8f, dyPx = -24f, thresholdPx = 16f))
+        assertFalse(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = -10f, dyPx = 0f, thresholdPx = 16f))
+        assertFalse(DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx = 24f, dyPx = 0f, thresholdPx = 16f))
     }
 }

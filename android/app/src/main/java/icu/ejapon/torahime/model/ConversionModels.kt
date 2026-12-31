@@ -117,7 +117,8 @@ data class LiveSegment(
     val reading: String,
     val surface: String,
     val displayStart: Int,
-    val displayEnd: Int
+    val displayEnd: Int,
+    val locked: Boolean = false
 )
 
 data class CandidateItem(
@@ -137,7 +138,10 @@ data class LiveConversionState(
     val usedNagamochi: Boolean = false,
     val usedCorrectionRag: Boolean = false,
     val latencyUs: Long = 0,
-    val englishSuggestion: String? = null
+    val englishSuggestion: String? = null,
+    val cursorReadingPos: Int = 0,
+    val cursorDisplayPos: Int = 0,
+    val frozenReadingLen: Int = 0
 )
 
 data class KeyPolygon(

@@ -40,6 +40,7 @@ class QwertyGlideView(context: Context) : View(context) {
     private var shiftActive = false
     private var activeKey: KeySpec? = null
     private var longPressFired = false
+    private var isRepeatingBackspace = false
     private var deleteSweepDir: DeleteSweepDirection? = null
     private var downPxX = 0f
     private var downPxY = 0f
@@ -61,15 +62,18 @@ class QwertyGlideView(context: Context) : View(context) {
             invalidate()
         }
     }
-    private val deleteSweepRunnable = Runnable {
-        val k = activeKey ?: return@Runnable
-        if (k.tap.type == "backspace" && deleteSweepDir == null) {
-            deleteSweepDir = DeleteSweepDirection.BACKWARD
-            longPressFired = true
-            deleteSweepOriginX = lastTouchX
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
-            invalidate()
+    private val repeatBackspaceRunnable = object : Runnable {
+        override fun run() {
+            val k = activeKey ?: return
+            if (k.tap.type == "backspace" && deleteSweepDir == null) {
+                if (!isRepeatingBackspace) {
+                    isRepeatingBackspace = true
+                    longPressFired = true
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                }
+                onKeyAction?.invoke(KeyAction("backspace"))
+                handler.postDelayed(this, 65L)
+            }
         }
     }
 
@@ -193,6 +197,7 @@ class QwertyGlideView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 longPressFired = false
+                isRepeatingBackspace = false
                 deleteSweepDir = null
                 isGliding = false
                 totalPathDist = 0f
@@ -204,9 +209,9 @@ class QwertyGlideView(context: Context) : View(context) {
 
                 activeKey = spec.keys.firstOrNull { it.rect.contains(nx, ny) }
                 handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(deleteSweepRunnable)
+                handler.removeCallbacks(repeatBackspaceRunnable)
                 if (activeKey?.tap?.type == "backspace") {
-                    handler.postDelayed(deleteSweepRunnable, 320L)
+                    handler.postDelayed(repeatBackspaceRunnable, 380L)
                 } else if (activeKey?.longPress != null) {
                     handler.postDelayed(longPressRunnable, 380L)
                 }
@@ -215,6 +220,9 @@ class QwertyGlideView(context: Context) : View(context) {
             }
             MotionEvent.ACTION_MOVE -> {
                 lastTouchX = event.x
+                if (isRepeatingBackspace) {
+                    return true
+                }
                 if (deleteSweepDir != null) {
                     onDeleteSweepMove?.invoke(event.x - deleteSweepOriginX)
                     return true
@@ -222,8 +230,9 @@ class QwertyGlideView(context: Context) : View(context) {
                 val dxPx = event.x - downPxX
                 val dyPx = event.y - downPxY
                 if (activeKey?.tap?.type == "backspace") {
-                    if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, 18f * density)) {
-                        handler.removeCallbacks(deleteSweepRunnable)
+                    val thresh = 16f * density
+                    if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, thresh)) {
+                        handler.removeCallbacks(repeatBackspaceRunnable)
                         deleteSweepDir = DeleteSweepDirection.FORWARD
                         longPressFired = true
                         deleteSweepOriginX = event.x
@@ -231,8 +240,17 @@ class QwertyGlideView(context: Context) : View(context) {
                         onDeleteSweepStart?.invoke(DeleteSweepDirection.FORWARD)
                         invalidate()
                         return true
-                    } else if (hypot(dxPx, dyPx) > 18f * density) {
-                        handler.removeCallbacks(deleteSweepRunnable)
+                    } else if (DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx, dyPx, thresh)) {
+                        handler.removeCallbacks(repeatBackspaceRunnable)
+                        deleteSweepDir = DeleteSweepDirection.BACKWARD
+                        longPressFired = true
+                        deleteSweepOriginX = event.x
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
+                        invalidate()
+                        return true
+                    } else if (hypot(dxPx, dyPx) > thresh) {
+                        handler.removeCallbacks(repeatBackspaceRunnable)
                     }
                 }
                 val last = trail.lastOrNull()
@@ -247,7 +265,7 @@ class QwertyGlideView(context: Context) : View(context) {
                 if (!isGliding && activeKey?.role == KeyRole.CHARACTER && totalPathDist > 0.06f) {
                     isGliding = true
                     handler.removeCallbacks(longPressRunnable)
-                    handler.removeCallbacks(deleteSweepRunnable)
+                    handler.removeCallbacks(repeatBackspaceRunnable)
                 }
                 invalidate()
                 return true
@@ -255,7 +273,8 @@ class QwertyGlideView(context: Context) : View(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(deleteSweepRunnable)
+                handler.removeCallbacks(repeatBackspaceRunnable)
+                isRepeatingBackspace = false
                 if (deleteSweepDir != null) {
                     deleteSweepDir = null
                     trail.clear()

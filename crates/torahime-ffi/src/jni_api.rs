@@ -304,6 +304,32 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_togg
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_moveCursor(
+    mut env: JNIEnv,
+    _class: JClass,
+    delta: jint,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        let st = eng.move_cursor(delta as isize);
+        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setCursorByDisplay(
+    mut env: JNIEnv,
+    _class: JClass,
+    display_pos: jint,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        let st = eng.set_cursor_by_display(display_pos.max(0) as usize);
+        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_segmentCandidates(
     mut env: JNIEnv,
     _class: JClass,

@@ -52,4 +52,8 @@ object DeleteSweepCalculator {
     /** Convenience helper deciding if initial drag gesture is a clean upward swipe for forward delete. */
     fun isUpwardForwardDeleteGesture(dxPx: Float, dyPx: Float, thresholdPx: Float): Boolean =
         dyPx <= -thresholdPx && abs(dyPx) >= abs(dxPx) * 1.1f
+
+    /** Convenience helper deciding if initial drag gesture is a leftward swipe for backward range delete. */
+    fun isLeftwardBackwardDeleteGesture(dxPx: Float, dyPx: Float, thresholdPx: Float): Boolean =
+        dxPx <= -thresholdPx && abs(dxPx) >= abs(dyPx) * 0.85f
 }

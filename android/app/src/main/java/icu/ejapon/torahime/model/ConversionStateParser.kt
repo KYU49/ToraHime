@@ -22,23 +22,32 @@ object ConversionStateParser {
                     reading = s.optString("reading"),
                     surface = s.optString("surface"),
                     displayStart = s.optInt("display_start"),
-                    displayEnd = s.optInt("display_end")
+                    displayEnd = s.optInt("display_end"),
+                    locked = s.optBoolean("locked", false)
                 )
             )
         }
+        val reading = obj.optString("reading")
+        val displayText = obj.optString("display_text")
         val en = if (obj.isNull("english_suggestion")) null else obj.optString("english_suggestion").takeIf { it.isNotEmpty() }
+        val cursorR = if (obj.has("cursor_reading_pos")) obj.optInt("cursor_reading_pos", reading.length) else reading.length
+        val cursorD = if (obj.has("cursor_display_pos")) obj.optInt("cursor_display_pos", displayText.length) else displayText.length
+        val frozenLen = obj.optInt("frozen_reading_len", 0)
         return LiveConversionState(
             mode = obj.optString("mode", "hybrid"),
-            reading = obj.optString("reading"),
+            reading = reading,
             rawRomaji = obj.optString("raw_romaji"),
-            displayText = obj.optString("display_text"),
+            displayText = displayText,
             segmentedText = obj.optString("segmented_text"),
             segments = segs,
             usedMitsumeNeural = obj.optBoolean("used_mitsume_neural"),
             usedNagamochi = obj.optBoolean("used_nagamochi"),
             usedCorrectionRag = obj.optBoolean("used_correction_rag"),
             latencyUs = obj.optLong("latency_us"),
-            englishSuggestion = en
+            englishSuggestion = en,
+            cursorReadingPos = cursorR.coerceIn(0, reading.length),
+            cursorDisplayPos = cursorD.coerceIn(0, displayText.length),
+            frozenReadingLen = frozenLen.coerceAtLeast(0)
         )
     }
 

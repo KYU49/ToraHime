@@ -80,6 +80,17 @@ pub struct LiveSegment {
     pub surface: String,
     pub display_start: usize,
     pub display_end: usize,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedSegment {
+    pub reading_start: usize,
+    pub reading_end: usize,
+    pub reading: String,
+    pub surface: String,
+    pub user_locked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,10 +114,17 @@ pub struct LiveConversionState {
     pub used_correction_rag: bool,
     pub latency_us: u64,
     pub english_suggestion: Option<String>,
+    #[serde(default)]
+    pub cursor_reading_pos: usize,
+    #[serde(default)]
+    pub cursor_display_pos: usize,
+    #[serde(default)]
+    pub frozen_reading_len: usize,
 }
 
 /// Unified ToraHime IME Engine orchestrating Mitsume, Nagamochi (RWKV-7),
-/// bidirectional context, `|` boundary editing, and adaptive layouts/glide.
+/// bidirectional context, `|` boundary editing, in-composing cursor editing,
+/// stable prefix auto-freeze, and adaptive layouts/glide.
 pub struct ToraHimeEngine {
     pub mode: EngineMode,
     pub hybrid_cfg: HybridConfig,
@@ -115,12 +133,16 @@ pub struct ToraHimeEngine {
     pub layouts: LayoutManager,
     pub raw_romaji: String,
     pub reading: String,
+    pub cursor_pos: usize,
     pub left_context: String,
     pub right_context: String,
     pub constraints: BoundaryConstraints,
     pub display_pinned: BTreeSet<usize>,
     pub display_forbidden: BTreeSet<usize>,
     pub overrides: FxHashMap<(usize, usize), String>,
+    pub locked_prefix: Vec<LockedSegment>,
+    prev_active_segments: Vec<(usize, usize, String)>,
+    human_boundary_positions: BTreeSet<usize>,
     pub has_explicit_correction: bool,
     pub english_suggestion: Option<String>,
     pub last_state: LiveConversionState,
@@ -142,12 +164,16 @@ impl ToraHimeEngine {
             layouts: LayoutManager::default(),
             raw_romaji: String::new(),
             reading: String::new(),
+            cursor_pos: 0,
             left_context: String::new(),
             right_context: String::new(),
             constraints: BoundaryConstraints::default(),
             display_pinned: BTreeSet::new(),
             display_forbidden: BTreeSet::new(),
             overrides: FxHashMap::default(),
+            locked_prefix: Vec::new(),
+            prev_active_segments: Vec::new(),
+            human_boundary_positions: BTreeSet::new(),
             has_explicit_correction: false,
             english_suggestion: None,
             last_state: LiveConversionState {
@@ -162,6 +188,9 @@ impl ToraHimeEngine {
                 used_correction_rag: false,
                 latency_us: 0,
                 english_suggestion: None,
+                cursor_reading_pos: 0,
+                cursor_display_pos: 0,
+                frozen_reading_len: 0,
             },
         }
     }
@@ -218,59 +247,206 @@ impl ToraHimeEngine {
         self.right_context = right.to_string();
     }
 
+    fn unfreeze_from(&mut self, r_pos: usize) {
+        self.locked_prefix.retain(|seg| seg.reading_end <= r_pos);
+        self.prev_active_segments.clear();
+    }
+
+    fn shift_constraints_and_overrides(&mut self, at: usize, delta: isize) {
+        if delta == 0 {
+            return;
+        }
+        let shift_set = |set: &mut BTreeSet<usize>| {
+            let mut next = BTreeSet::new();
+            for &p in set.iter() {
+                if delta > 0 {
+                    let d = delta as usize;
+                    if p >= at {
+                        next.insert(p + d);
+                    } else {
+                        next.insert(p);
+                    }
+                } else {
+                    // Deletion of single char at `at`: drop boundary at `at + 1` (merged end).
+                    if p <= at {
+                        next.insert(p);
+                    } else if p > at + 1 {
+                        next.insert(p - 1);
+                    }
+                }
+            }
+            *set = next;
+        };
+        shift_set(&mut self.constraints.pinned);
+        shift_set(&mut self.constraints.forbidden);
+        shift_set(&mut self.human_boundary_positions);
+
+        let mut next_ov = FxHashMap::default();
+        for ((s, e), surf) in self.overrides.drain() {
+            if delta > 0 {
+                let d = delta as usize;
+                if e <= at {
+                    next_ov.insert((s, e), surf);
+                } else if s >= at {
+                    next_ov.insert((s + d, e + d), surf);
+                }
+                // Drop overrides strictly spanning `at`.
+            } else {
+                // Deleting char at `at`: drop any override overlapping `[at, at + 1)`.
+                if e <= at {
+                    next_ov.insert((s, e), surf);
+                } else if s > at {
+                    next_ov.insert((s - 1, e - 1), surf);
+                }
+            }
+        }
+        self.overrides = next_ov;
+    }
+
     pub fn set_reading(&mut self, reading: &str) {
         self.reading = reading.to_string();
+        self.cursor_pos = self.reading.chars().count();
         self.raw_romaji.clear();
         self.constraints.clear();
         self.display_pinned.clear();
         self.display_forbidden.clear();
         self.overrides.clear();
+        self.locked_prefix.clear();
+        self.prev_active_segments.clear();
+        self.human_boundary_positions.clear();
         self.has_explicit_correction = false;
         self.english_suggestion = None;
     }
 
     pub fn append_kana(&mut self, text: &str) {
-        self.reading.push_str(text);
+        let r_len = self.reading.chars().count();
+        self.cursor_pos = self.cursor_pos.min(r_len);
+        if self.cursor_pos >= r_len {
+            self.reading.push_str(text);
+            self.cursor_pos = self.reading.chars().count();
+        } else {
+            let ins_chars = text.chars().count();
+            let byte_idx = char_to_byte_idx(&self.reading, self.cursor_pos);
+            self.reading.insert_str(byte_idx, text);
+            self.raw_romaji.clear();
+            self.unfreeze_from(self.cursor_pos);
+            self.shift_constraints_and_overrides(self.cursor_pos, ins_chars as isize);
+            self.display_pinned.clear();
+            self.display_forbidden.clear();
+            self.cursor_pos += ins_chars;
+        }
         self.english_suggestion = None;
     }
 
     pub fn append_romaji(&mut self, ch: &str) {
-        self.raw_romaji.push_str(ch);
-        self.reading = romaji_to_hiragana(&self.raw_romaji);
-        // Surface English hypothesis seamlessly when typing ASCII letters!
-        if self.raw_romaji.chars().all(|c| c.is_ascii_alphabetic()) && self.raw_romaji.len() >= 2 {
-            self.english_suggestion = Some(self.raw_romaji.clone());
-        } else {
-            self.english_suggestion = None;
+        let r_len = self.reading.chars().count();
+        self.cursor_pos = self.cursor_pos.min(r_len);
+        if self.cursor_pos >= r_len && (!self.raw_romaji.is_empty() || self.reading.is_empty()) {
+            self.raw_romaji.push_str(ch);
+            self.reading = romaji_to_hiragana(&self.raw_romaji);
+            self.cursor_pos = self.reading.chars().count();
+            // Surface English hypothesis seamlessly when typing ASCII letters!
+            if self.raw_romaji.chars().all(|c| c.is_ascii_alphabetic()) && self.raw_romaji.len() >= 2 {
+                self.english_suggestion = Some(self.raw_romaji.clone());
+            } else {
+                self.english_suggestion = None;
+            }
+            return;
         }
+
+        // Mid-composing (or tail after cursor move) QWERTY romaji insertion.
+        self.raw_romaji.clear();
+        let chars: Vec<char> = self.reading.chars().collect();
+        let mut lookback = 0usize;
+        while lookback < 2
+            && self.cursor_pos > lookback
+            && chars[self.cursor_pos - 1 - lookback].is_ascii_alphabetic()
+        {
+            lookback += 1;
+        }
+        let start_c = self.cursor_pos - lookback;
+        let mut buf: String = chars[start_c..self.cursor_pos].iter().collect();
+        buf.push_str(ch);
+        let converted = romaji_to_hiragana(&buf);
+        let conv_len = converted.chars().count();
+
+        let s_byte = char_to_byte_idx(&self.reading, start_c);
+        let e_byte = char_to_byte_idx(&self.reading, self.cursor_pos);
+        self.reading.replace_range(s_byte..e_byte, &converted);
+        self.unfreeze_from(start_c);
+        let delta = conv_len as isize - lookback as isize;
+        if delta > 0 {
+            self.shift_constraints_and_overrides(self.cursor_pos, delta);
+        } else if delta < 0 {
+            for _ in 0..(-delta as usize) {
+                self.shift_constraints_and_overrides(start_c, -1);
+            }
+        }
+        self.display_pinned.clear();
+        self.display_forbidden.clear();
+        self.cursor_pos = start_c + conv_len;
+        self.english_suggestion = None;
     }
 
     pub fn apply_modifier_cycle(&mut self) -> bool {
-        if let Some(last) = self.reading.pop() {
-            if let Some(next) = cycle_kana_modifier(last) {
-                self.reading.push(next);
-                return true;
-            }
-            self.reading.push(last);
+        let r_len = self.reading.chars().count();
+        self.cursor_pos = self.cursor_pos.min(r_len);
+        if self.cursor_pos == 0 {
+            return false;
+        }
+        let target_idx = self.cursor_pos - 1;
+        let s_byte = char_to_byte_idx(&self.reading, target_idx);
+        let ch = match self.reading[s_byte..].chars().next() {
+            Some(c) => c,
+            None => return false,
+        };
+        if let Some(next) = cycle_kana_modifier(ch) {
+            let e_byte = s_byte + ch.len_utf8();
+            let mut buf = [0u8; 4];
+            self.reading.replace_range(s_byte..e_byte, next.encode_utf8(&mut buf));
+            self.raw_romaji.clear();
+            self.unfreeze_from(target_idx);
+            self.overrides.retain(|&(s, e), _| e <= target_idx || s > target_idx);
+            return true;
         }
         false
     }
 
     pub fn backspace(&mut self) -> bool {
-        if !self.raw_romaji.is_empty() {
+        let r_len = self.reading.chars().count();
+        self.cursor_pos = self.cursor_pos.min(r_len);
+        if self.cursor_pos == 0 {
+            return false;
+        }
+        if !self.raw_romaji.is_empty() && self.cursor_pos >= r_len {
             self.raw_romaji.pop();
             self.reading = romaji_to_hiragana(&self.raw_romaji);
+            self.cursor_pos = self.reading.chars().count();
             if self.raw_romaji.len() < 2 {
                 self.english_suggestion = None;
             }
+            self.unfreeze_from(self.cursor_pos);
+            let n = self.cursor_pos;
+            self.constraints.pinned.retain(|&p| p < n);
+            self.constraints.forbidden.retain(|&p| p < n);
+            self.human_boundary_positions.retain(|&p| p < n);
+            self.overrides.retain(|&(_, e), _| e <= n);
             self.display_pinned.clear();
             self.display_forbidden.clear();
             true
         } else if !self.reading.is_empty() {
-            self.reading.pop();
+            let del_idx = self.cursor_pos - 1;
+            let s_byte = char_to_byte_idx(&self.reading, del_idx);
+            let e_byte = char_to_byte_idx(&self.reading, self.cursor_pos);
+            self.reading.drain(s_byte..e_byte);
+            self.raw_romaji.clear();
+            self.cursor_pos = del_idx;
             let n = self.reading.chars().count();
+            self.unfreeze_from(del_idx);
+            self.shift_constraints_and_overrides(del_idx, -1);
             self.constraints.pinned.retain(|&p| p < n);
             self.constraints.forbidden.retain(|&p| p < n);
+            self.human_boundary_positions.retain(|&p| p < n);
             self.display_pinned.clear();
             self.display_forbidden.clear();
             self.overrides.retain(|&(_, e), _| e <= n);
@@ -278,6 +454,41 @@ impl ToraHimeEngine {
         } else {
             false
         }
+    }
+
+    /// Moves the editing cursor inside the uncommitted composing reading without committing.
+    pub fn move_cursor(&mut self, delta: isize) -> LiveConversionState {
+        if self.reading.is_empty() {
+            return self.last_state.clone();
+        }
+        if !self.raw_romaji.is_empty() {
+            self.raw_romaji.clear();
+        }
+        let r_len = self.reading.chars().count();
+        self.cursor_pos = (self.cursor_pos as isize + delta).clamp(0, r_len as isize) as usize;
+        self.last_state.raw_romaji = self.raw_romaji.clone();
+        self.last_state.cursor_reading_pos = self.cursor_pos;
+        self.last_state.cursor_display_pos =
+            map_reading_to_display_pos(&self.last_state.segments, self.cursor_pos);
+        self.last_state.clone()
+    }
+
+    /// Repositions the composing cursor from a display character offset (e.g., user tapped inside composing span).
+    pub fn set_cursor_by_display(&mut self, display_pos: usize) -> LiveConversionState {
+        if self.reading.is_empty() {
+            return self.last_state.clone();
+        }
+        let r_len = self.reading.chars().count();
+        let next_r = map_display_to_reading_pos(&self.last_state.segments, display_pos, r_len);
+        self.cursor_pos = next_r;
+        if next_r < r_len && !self.raw_romaji.is_empty() {
+            self.raw_romaji.clear();
+        }
+        self.last_state.raw_romaji = self.raw_romaji.clone();
+        self.last_state.cursor_reading_pos = self.cursor_pos;
+        self.last_state.cursor_display_pos =
+            map_reading_to_display_pos(&self.last_state.segments, self.cursor_pos);
+        self.last_state.clone()
     }
 
     pub fn handle_glide(&mut self, points: &[TouchPoint]) -> Vec<GlideCandidate> {
@@ -367,41 +578,33 @@ impl ToraHimeEngine {
         self.convert_live_with_mode(true)
     }
 
-    fn convert_live_with_mode(&mut self, allow_nagamochi: bool) -> LiveConversionState {
-        let start = Instant::now();
-        if self.reading.is_empty() {
-            let st = LiveConversionState {
-                mode: self.mode,
-                reading: String::new(),
-                raw_romaji: String::new(),
-                display_text: String::new(),
-                segmented_text: String::new(),
-                segments: Vec::new(),
-                used_mitsume_neural: false,
-                used_nagamochi: false,
-                used_correction_rag: false,
-                latency_us: 0,
-                english_suggestion: self.english_suggestion.clone(),
-            };
-            self.last_state = st.clone();
-            return st;
+    fn convert_gap_with_mode(
+        &mut self,
+        gap_reading: &str,
+        gap_start: usize,
+        gap_left_ctx: &str,
+        gap_right_ctx: &str,
+        local_constraints: &BoundaryConstraints,
+        allow_nagamochi: bool,
+    ) -> (Vec<(usize, usize, String, String)>, bool, bool, bool) {
+        let g_len = gap_reading.chars().count();
+        if g_len == 0 {
+            return (Vec::new(), false, false, false);
         }
-
         let mut used_mitsume_neural = false;
         let mut used_nagamochi = false;
         let mut used_rag = false;
-        let r_len = self.reading.chars().count();
 
-        let raw_segments: Vec<(usize, usize, String, String)> = match self.mode {
+        let local_segs: Vec<(usize, usize, String, String)> = match self.mode {
             EngineMode::LexiconOnly => {
                 let (mut edges, n) = torahime_mitsume::build_lattice(
-                    &self.reading,
+                    gap_reading,
                     &self.mitsume.dict,
                     &self.mitsume.user_lexicon,
                 );
-                ensure_merged_span_edges(&self.reading, &mut edges, &self.constraints);
-                let paths = torahime_mitsume::lexicon_kbest(&edges, n, 1, &self.constraints);
-                let rchars: Vec<char> = self.reading.chars().collect();
+                ensure_merged_span_edges(gap_reading, &mut edges, local_constraints);
+                let paths = torahime_mitsume::lexicon_kbest(&edges, n, 1, local_constraints);
+                let rchars: Vec<char> = gap_reading.chars().collect();
                 paths
                     .first()
                     .map(|(_, path)| {
@@ -417,10 +620,10 @@ impl ToraHimeEngine {
             }
             EngineMode::MitsumeOnly => {
                 let conv = self.mitsume.convert(
-                    &self.reading,
-                    &self.left_context,
-                    &self.right_context,
-                    &self.constraints,
+                    gap_reading,
+                    gap_left_ctx,
+                    gap_right_ctx,
+                    local_constraints,
                     4,
                 );
                 used_mitsume_neural = conv.used_neural;
@@ -437,28 +640,28 @@ impl ToraHimeEngine {
             EngineMode::NagamochiOnly => {
                 if allow_nagamochi {
                     if let Some(ref mut ng) = self.nagamochi {
-                        let kata = hira_to_kata(&self.reading);
+                        let kata = hira_to_kata(gap_reading);
                         let gen = ng.generate(
                             &kata,
-                            &self.left_context,
-                            &self.right_context,
-                            r_len * 3 + 8,
+                            gap_left_ctx,
+                            gap_right_ctx,
+                            g_len * 3 + 8,
                             self.hybrid_cfg.nagamochi_budget_ms,
                         );
                         used_nagamochi = true;
                         used_rag = gen.used_correction_rag;
                         segment_surface_with_reading(
-                            &self.reading,
+                            gap_reading,
                             &gen.text,
                             &self.display_pinned,
                             &self.display_forbidden,
                         )
                     } else {
                         let conv = self.mitsume.convert(
-                            &self.reading,
-                            &self.left_context,
-                            &self.right_context,
-                            &self.constraints,
+                            gap_reading,
+                            gap_left_ctx,
+                            gap_right_ctx,
+                            local_constraints,
                             1,
                         );
                         used_mitsume_neural = conv.used_neural;
@@ -474,10 +677,10 @@ impl ToraHimeEngine {
                     }
                 } else {
                     let conv = self.mitsume.convert(
-                        &self.reading,
-                        &self.left_context,
-                        &self.right_context,
-                        &self.constraints,
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
                         1,
                     );
                     used_mitsume_neural = conv.used_neural;
@@ -495,36 +698,37 @@ impl ToraHimeEngine {
             EngineMode::Hybrid => {
                 if !self.mitsume.has_full_dict() && allow_nagamochi {
                     if let Some(ref mut ng) = self.nagamochi {
-                        let kata = hira_to_kata(&self.reading);
+                        let kata = hira_to_kata(gap_reading);
                         let gen = ng.generate(
                             &kata,
-                            &self.left_context,
-                            &self.right_context,
-                            r_len * 3 + 8,
+                            gap_left_ctx,
+                            gap_right_ctx,
+                            g_len * 3 + 8,
                             self.hybrid_cfg.nagamochi_budget_ms,
                         );
                         used_nagamochi = true;
                         used_rag = gen.used_correction_rag;
                         let segs = segment_surface_with_reading(
-                            &self.reading,
+                            gap_reading,
                             &gen.text,
                             &self.display_pinned,
                             &self.display_forbidden,
                         );
-                        return self.finalize_live_state(
-                            segs,
+                        return (
+                            segs.into_iter()
+                                .map(|(rs, re, r, s)| (rs + gap_start, re + gap_start, r, s))
+                                .collect(),
                             false,
                             used_nagamochi,
                             used_rag,
-                            start.elapsed().as_micros() as u64,
                         );
                     }
                 }
                 let conv = self.mitsume.convert(
-                    &self.reading,
-                    &self.left_context,
-                    &self.right_context,
-                    &self.constraints,
+                    gap_reading,
+                    gap_left_ctx,
+                    gap_right_ctx,
+                    local_constraints,
                     self.hybrid_cfg.max_rescore_candidates,
                 );
                 used_mitsume_neural = conv.used_neural;
@@ -535,19 +739,19 @@ impl ToraHimeEngine {
                         let margin = conv.candidates[0].score - conv.candidates[1].score;
                         let confident_skip = conv.used_neural
                             && !ng.history.has_history()
-                            && self.right_context.is_empty()
+                            && gap_right_ctx.is_empty()
                             && margin >= self.hybrid_cfg.confidence_skip_margin;
                         let should_rescore = !confident_skip
                             && (ng.history.has_history()
-                                || !self.right_context.is_empty()
-                                || r_len >= self.hybrid_cfg.min_reading_chars_for_rescore);
+                                || !gap_right_ctx.is_empty()
+                                || g_len >= self.hybrid_cfg.min_reading_chars_for_rescore);
                         if should_rescore {
-                            let kata = hira_to_kata(&self.reading);
+                            let kata = hira_to_kata(gap_reading);
                             let texts: Vec<&str> = conv.candidates.iter().map(|c| c.text.as_str()).collect();
                             let (ng_scores, rag) = ng.rescore_candidates(
                                 &kata,
-                                &self.left_context,
-                                &self.right_context,
+                                gap_left_ctx,
+                                gap_right_ctx,
                                 &texts,
                             );
                             used_nagamochi = true;
@@ -577,8 +781,196 @@ impl ToraHimeEngine {
             }
         };
 
-        self.finalize_live_state(
-            raw_segments,
+        (
+            local_segs
+                .into_iter()
+                .map(|(rs, re, r, s)| (rs + gap_start, re + gap_start, r, s))
+                .collect(),
+            used_mitsume_neural,
+            used_nagamochi,
+            used_rag,
+        )
+    }
+
+    fn convert_live_with_mode(&mut self, allow_nagamochi: bool) -> LiveConversionState {
+        let start = Instant::now();
+        if self.reading.is_empty() {
+            self.cursor_pos = 0;
+            self.locked_prefix.clear();
+            self.prev_active_segments.clear();
+            let st = LiveConversionState {
+                mode: self.mode,
+                reading: String::new(),
+                raw_romaji: String::new(),
+                display_text: String::new(),
+                segmented_text: String::new(),
+                segments: Vec::new(),
+                used_mitsume_neural: false,
+                used_nagamochi: false,
+                used_correction_rag: false,
+                latency_us: 0,
+                english_suggestion: self.english_suggestion.clone(),
+                cursor_reading_pos: 0,
+                cursor_display_pos: 0,
+                frozen_reading_len: 0,
+            };
+            self.last_state = st.clone();
+            return st;
+        }
+
+        let r_chars: Vec<char> = self.reading.chars().collect();
+        let r_len = r_chars.len();
+        self.cursor_pos = self.cursor_pos.min(r_len);
+
+        // Sanitize locked prefix bounds against current reading length.
+        self.locked_prefix.retain(|s| s.reading_end <= r_len);
+        let locked_end = self.locked_prefix.last().map_or(0, |s| s.reading_end);
+
+        // Gather non-overlapping fixed anchors: locked_prefix + overrides strictly >= locked_end.
+        let mut anchors: Vec<(usize, usize, String, String, bool)> = Vec::new();
+        for seg in &self.locked_prefix {
+            anchors.push((
+                seg.reading_start,
+                seg.reading_end,
+                seg.reading.clone(),
+                seg.surface.clone(),
+                true,
+            ));
+        }
+        let mut ov_list: Vec<((usize, usize), String)> = self
+            .overrides
+            .iter()
+            .filter(|&(&(s, e), _)| s >= locked_end && e > s && e <= r_len)
+            .map(|(&k, v)| (k, v.clone()))
+            .collect();
+        ov_list.sort_by_key(|&((s, e), _)| (s, e));
+        let mut ov_cursor = locked_end;
+        for ((s, e), surf) in ov_list {
+            if s >= ov_cursor {
+                let r_slice: String = r_chars[s..e].iter().collect();
+                anchors.push((s, e, r_slice, surf, true));
+                ov_cursor = e;
+            }
+        }
+
+        let mut used_mitsume_neural = false;
+        let mut used_nagamochi = false;
+        let mut used_rag = false;
+
+        let mut assembled: Vec<(usize, usize, String, String, bool)> = Vec::new();
+        let mut resolved_left = self.left_context.clone();
+        let mut cursor = 0usize;
+
+        for (ai, anchor) in anchors.iter().enumerate() {
+            let (as_start, as_end, ref ar, ref asurf, is_locked) = *anchor;
+            if as_start > cursor {
+                let gap_reading: String = r_chars[cursor..as_start].iter().collect();
+                let mut local_bc = BoundaryConstraints::default();
+                for &p in self.constraints.pinned.range((cursor + 1)..as_start) {
+                    local_bc.pinned.insert(p - cursor);
+                }
+                for &p in self.constraints.forbidden.range((cursor + 1)..as_start) {
+                    local_bc.forbidden.insert(p - cursor);
+                }
+                let mut gap_right = asurf.clone();
+                for (_, _, _, ns, _) in &anchors[ai + 1..] {
+                    gap_right.push_str(ns);
+                }
+                gap_right.push_str(&self.right_context);
+                let (gap_segs, um, un, ur) = self.convert_gap_with_mode(
+                    &gap_reading,
+                    cursor,
+                    &resolved_left,
+                    &gap_right,
+                    &local_bc,
+                    allow_nagamochi,
+                );
+                used_mitsume_neural |= um;
+                used_nagamochi |= un;
+                used_rag |= ur;
+                for (rs, re, r, s) in gap_segs {
+                    resolved_left.push_str(&s);
+                    assembled.push((rs, re, r, s, false));
+                }
+            }
+            resolved_left.push_str(asurf);
+            assembled.push((as_start, as_end, ar.clone(), asurf.clone(), is_locked));
+            cursor = as_end;
+        }
+
+        if cursor < r_len {
+            let gap_reading: String = r_chars[cursor..r_len].iter().collect();
+            let mut local_bc = BoundaryConstraints::default();
+            for &p in self.constraints.pinned.range((cursor + 1)..r_len) {
+                local_bc.pinned.insert(p - cursor);
+            }
+            for &p in self.constraints.forbidden.range((cursor + 1)..r_len) {
+                local_bc.forbidden.insert(p - cursor);
+            }
+            let right_ctx = self.right_context.clone();
+            let (gap_segs, um, un, ur) = self.convert_gap_with_mode(
+                &gap_reading,
+                cursor,
+                &resolved_left,
+                &right_ctx,
+                &local_bc,
+                allow_nagamochi,
+            );
+            used_mitsume_neural |= um;
+            used_nagamochi |= un;
+            used_rag |= ur;
+            for (rs, re, r, s) in gap_segs {
+                assembled.push((rs, re, r, s, false));
+            }
+        }
+
+        // Auto-freeze stable prefix segments well behind the tail when cursor is at the end.
+        let mut next_prev_active: Vec<(usize, usize, String)> = Vec::new();
+        for &(rs, re, _, ref s, is_locked) in &assembled {
+            if !is_locked {
+                next_prev_active.push((rs, re, s.clone()));
+            }
+        }
+        if self.cursor_pos == r_len && self.mode != EngineMode::NagamochiOnly {
+            let mut freeze_cursor = locked_end;
+            for seg in assembled.iter_mut() {
+                let (rs, re, ref r, ref s, ref mut is_locked) = *seg;
+                if rs != freeze_cursor || *is_locked {
+                    if rs >= freeze_cursor && *is_locked {
+                        // Do not auto-freeze past user overrides before intervening gaps.
+                        break;
+                    }
+                    continue;
+                }
+                if self.overrides.contains_key(&(rs, re)) {
+                    break;
+                }
+                let stable_margin = re + 8 <= r_len;
+                let very_far = re + 12 <= r_len;
+                let seen_prev = self
+                    .prev_active_segments
+                    .iter()
+                    .any(|&(prs, pre, ref ps)| prs == rs && pre == re && ps == s);
+                let forbidden_end = self.constraints.forbidden.contains(&re);
+                if stable_margin && (seen_prev || very_far) && !forbidden_end {
+                    self.locked_prefix.push(LockedSegment {
+                        reading_start: rs,
+                        reading_end: re,
+                        reading: r.clone(),
+                        surface: s.clone(),
+                        user_locked: false,
+                    });
+                    *is_locked = true;
+                    freeze_cursor = re;
+                } else {
+                    break;
+                }
+            }
+        }
+        self.prev_active_segments = next_prev_active;
+
+        self.finalize_live_state_locked(
+            assembled,
             used_mitsume_neural,
             used_nagamochi,
             used_rag,
@@ -586,20 +978,19 @@ impl ToraHimeEngine {
         )
     }
 
-    fn finalize_live_state(
+    fn finalize_live_state_locked(
         &mut self,
-        raw_segments: Vec<(usize, usize, String, String)>,
+        raw_segments: Vec<(usize, usize, String, String, bool)>,
         used_mitsume_neural: bool,
         used_nagamochi: bool,
         used_rag: bool,
         latency_us: u64,
     ) -> LiveConversionState {
-        // Apply any user-selected candidate overrides for matching reading spans.
         let mut display_text = String::new();
         let mut segmented_text = String::new();
         let mut segments = Vec::with_capacity(raw_segments.len());
         let mut d_cursor = 0usize;
-        for (idx, (rs, re, r, s)) in raw_segments.into_iter().enumerate() {
+        for (idx, (rs, re, r, s, locked)) in raw_segments.into_iter().enumerate() {
             let final_surf = self.overrides.get(&(rs, re)).cloned().unwrap_or(s);
             let slen = final_surf.chars().count();
             if idx > 0 {
@@ -614,9 +1005,12 @@ impl ToraHimeEngine {
                 surface: final_surf,
                 display_start: d_cursor,
                 display_end: d_cursor + slen,
+                locked,
             });
             d_cursor += slen;
         }
+        let frozen_reading_len = self.locked_prefix.last().map_or(0, |s| s.reading_end);
+        let cursor_display_pos = map_reading_to_display_pos(&segments, self.cursor_pos);
 
         let st = LiveConversionState {
             mode: self.mode,
@@ -630,9 +1024,39 @@ impl ToraHimeEngine {
             used_correction_rag: used_rag,
             latency_us,
             english_suggestion: self.english_suggestion.clone(),
+            cursor_reading_pos: self.cursor_pos,
+            cursor_display_pos,
+            frozen_reading_len,
         };
         self.last_state = st.clone();
         st
+    }
+
+    fn promote_prior_human_prefix(&mut self, affect_start: usize, r_pos: usize) {
+        if let Some(&p_prev) = self
+            .human_boundary_positions
+            .range(..r_pos)
+            .filter(|&&p| p <= affect_start)
+            .next_back()
+        {
+            let cur_locked_end = self.locked_prefix.last().map_or(0, |s| s.reading_end);
+            if p_prev > cur_locked_end {
+                for seg in &self.last_state.segments {
+                    if seg.reading_start >= cur_locked_end && seg.reading_end <= p_prev {
+                        let expected_start = self.locked_prefix.last().map_or(0, |s| s.reading_end);
+                        if seg.reading_start == expected_start {
+                            self.locked_prefix.push(LockedSegment {
+                                reading_start: seg.reading_start,
+                                reading_end: seg.reading_end,
+                                reading: seg.reading.clone(),
+                                surface: seg.surface.clone(),
+                                user_locked: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Toggles a `|` segment divider:
@@ -644,25 +1068,21 @@ impl ToraHimeEngine {
         }
         let r_len = self.reading.chars().count();
         let d_len = self.last_state.display_text.chars().count();
-        let mut changed = false;
+        let mut target_rpos: Option<(usize, usize, bool)> = None; // (r_pos, affect_start, is_merge)
 
         // Check existing segment dividers first.
         for seg in &self.last_state.segments {
             if seg.display_end == display_idx && display_idx > 0 && display_idx < d_len {
                 let r_pos = seg.reading_end;
                 if r_pos > 0 && r_pos < r_len {
-                    self.constraints.pinned.remove(&r_pos);
-                    self.constraints.forbidden.insert(r_pos);
+                    target_rpos = Some((r_pos, seg.reading_start, true));
                 }
                 self.display_pinned.remove(&display_idx);
                 self.display_forbidden.insert(display_idx);
-                self.overrides.clear();
-                changed = true;
                 break;
             }
         }
-        if !changed {
-            // Otherwise locate the enclosing segment and insert a pinned boundary.
+        if target_rpos.is_none() {
             for seg in &self.last_state.segments {
                 if display_idx > seg.display_start && display_idx < seg.display_end {
                     let d_span = (seg.display_end - seg.display_start).max(1);
@@ -671,21 +1091,61 @@ impl ToraHimeEngine {
                         let frac = (display_idx - seg.display_start) as f32 / d_span as f32;
                         let off = ((frac * r_span as f32).round() as usize).clamp(1, r_span - 1);
                         let r_pos = seg.reading_start + off;
-                        self.constraints.forbidden.remove(&r_pos);
-                        self.constraints.pinned.insert(r_pos);
+                        target_rpos = Some((r_pos, seg.reading_start, false));
                     }
                     self.display_forbidden.remove(&display_idx);
                     self.display_pinned.insert(display_idx);
-                    self.overrides.clear();
-                    changed = true;
                     break;
                 }
             }
         }
-        if !changed {
+
+        let Some((r_pos, affect_start, is_merge)) = target_rpos else {
+            // In NagamochiOnly mode a display-only toggle may still exist.
+            if self.mode == EngineMode::NagamochiOnly
+                && self.last_state.reading == self.reading
+                && !self.last_state.display_text.is_empty()
+            {
+                let start = Instant::now();
+                let surface = self.last_state.display_text.clone();
+                let used_mitsume = self.last_state.used_mitsume_neural;
+                let used_ng = self.last_state.used_nagamochi;
+                let used_rag = self.last_state.used_correction_rag;
+                let segs: Vec<_> = segment_surface_with_reading(
+                    &self.reading,
+                    &surface,
+                    &self.display_pinned,
+                    &self.display_forbidden,
+                )
+                .into_iter()
+                .map(|(rs, re, r, s)| (rs, re, r, s, false))
+                .collect();
+                return self.finalize_live_state_locked(
+                    segs,
+                    used_mitsume,
+                    used_ng,
+                    used_rag,
+                    start.elapsed().as_micros() as u64,
+                );
+            }
             return self.last_state.clone();
+        };
+
+        // Preserve previously human-validated prefix strictly before the affected segment.
+        self.promote_prior_human_prefix(affect_start, r_pos);
+        // Only remove overrides conflicting directly with this toggle; keep all other human selections!
+        if is_merge {
+            self.overrides.retain(|&(s, e), _| e != r_pos && s != r_pos);
+            self.constraints.pinned.remove(&r_pos);
+            self.constraints.forbidden.insert(r_pos);
+        } else {
+            self.overrides.retain(|&(s, e), _| !(s < r_pos && e > r_pos));
+            self.constraints.forbidden.remove(&r_pos);
+            self.constraints.pinned.insert(r_pos);
         }
-        // In NagamochiOnly mode, re-segment the already generated surface instantaneously with exact display indices.
+        self.unfreeze_from(affect_start);
+        self.human_boundary_positions.insert(r_pos);
+
         if self.mode == EngineMode::NagamochiOnly
             && self.last_state.mode == EngineMode::NagamochiOnly
             && self.last_state.reading == self.reading
@@ -696,13 +1156,16 @@ impl ToraHimeEngine {
             let used_mitsume = self.last_state.used_mitsume_neural;
             let used_ng = self.last_state.used_nagamochi;
             let used_rag = self.last_state.used_correction_rag;
-            let segs = segment_surface_with_reading(
+            let segs: Vec<_> = segment_surface_with_reading(
                 &self.reading,
                 &surface,
                 &self.display_pinned,
                 &self.display_forbidden,
-            );
-            return self.finalize_live_state(
+            )
+            .into_iter()
+            .map(|(rs, re, r, s)| (rs, re, r, s, false))
+            .collect();
+            return self.finalize_live_state_locked(
                 segs,
                 used_mitsume,
                 used_ng,
@@ -710,11 +1173,11 @@ impl ToraHimeEngine {
                 start.elapsed().as_micros() as u64,
             );
         }
-        // Re-solve lattice immediately without blocking on Nagamochi neural generation.
         self.convert_live_with_mode(false)
     }
 
-    /// Toggles a `|` divider directly at a reading character boundary index.
+    /// Toggles a `|` divider directly at a reading character boundary index,
+    /// preserving all non-conflicting human overrides and previously validated prefix segments.
     pub fn toggle_boundary_at_reading_pos(&mut self, r_pos: usize) -> LiveConversionState {
         let n = self.reading.chars().count();
         if r_pos == 0 || r_pos >= n {
@@ -725,17 +1188,34 @@ impl ToraHimeEngine {
             .segments
             .iter()
             .find(|s| s.reading_end == r_pos)
-            .map(|s| s.display_end);
-        if let Some(d_pos) = existing_seg {
+            .cloned();
+
+        if let Some(left_seg) = existing_seg {
+            // Merge: remove divider at `r_pos`, drop only overrides touching `r_pos`.
+            let affect_start = left_seg.reading_start;
+            self.promote_prior_human_prefix(affect_start, r_pos);
+            self.overrides.retain(|&(s, e), _| e != r_pos && s != r_pos);
+            self.unfreeze_from(affect_start);
             self.constraints.pinned.remove(&r_pos);
             self.constraints.forbidden.insert(r_pos);
-            self.display_pinned.remove(&d_pos);
-            self.display_forbidden.insert(d_pos);
+            self.display_pinned.remove(&left_seg.display_end);
+            self.display_forbidden.insert(left_seg.display_end);
         } else {
+            // Split: insert divider at `r_pos`, drop only override strictly spanning `r_pos`.
+            let enclosing = self
+                .last_state
+                .segments
+                .iter()
+                .find(|s| s.reading_start < r_pos && r_pos < s.reading_end)
+                .cloned();
+            let affect_start = enclosing.as_ref().map_or(r_pos, |s| s.reading_start);
+            self.promote_prior_human_prefix(affect_start, r_pos);
+            self.overrides.retain(|&(s, e), _| !(s < r_pos && e > r_pos));
+            self.unfreeze_from(affect_start);
             self.constraints.forbidden.remove(&r_pos);
             self.constraints.pinned.insert(r_pos);
         }
-        self.overrides.clear();
+        self.human_boundary_positions.insert(r_pos);
         self.convert_live_fast()
     }
 
@@ -791,13 +1271,38 @@ impl ToraHimeEngine {
     }
 
     pub fn select_segment_candidate(&mut self, seg_idx: usize, surface: &str) -> LiveConversionState {
+        let r_len = self.reading.chars().count();
         if let Some(seg) = self.last_state.segments.get(seg_idx).cloned() {
             if seg.surface != surface {
                 self.has_explicit_correction = true;
             }
-            self.overrides.insert((seg.reading_start, seg.reading_end), surface.to_string());
+            self.overrides
+                .retain(|&(s, e), _| e <= seg.reading_start || s >= seg.reading_end);
+            self.overrides
+                .insert((seg.reading_start, seg.reading_end), surface.to_string());
+            if seg.reading_start > 0 {
+                self.constraints.forbidden.remove(&seg.reading_start);
+                self.constraints.pinned.insert(seg.reading_start);
+                self.human_boundary_positions.insert(seg.reading_start);
+            }
+            if seg.reading_end < r_len {
+                self.constraints.forbidden.remove(&seg.reading_end);
+                self.constraints.pinned.insert(seg.reading_end);
+                self.human_boundary_positions.insert(seg.reading_end);
+            }
+            self.constraints
+                .pinned
+                .retain(|&p| !(p > seg.reading_start && p < seg.reading_end));
+
+            // If this segment already lives inside `locked_prefix`, update in place and mark user_locked.
+            for lp in &mut self.locked_prefix {
+                if lp.reading_start == seg.reading_start && lp.reading_end == seg.reading_end {
+                    lp.surface = surface.to_string();
+                    lp.user_locked = true;
+                }
+            }
         }
-        self.convert_live()
+        self.convert_live_with_mode(false)
     }
 
     /// Commits current conversion, advances Nagamochi's persistent RWKV-7 history state
@@ -824,14 +1329,7 @@ impl ToraHimeEngine {
                 self.left_context = lc[lc.len() - 160..].iter().collect();
             }
         }
-        self.raw_romaji.clear();
-        self.reading.clear();
-        self.constraints.clear();
-        self.display_pinned.clear();
-        self.display_forbidden.clear();
-        self.overrides.clear();
-        self.has_explicit_correction = false;
-        self.english_suggestion = None;
+        self.clear_composing();
         self.last_state = LiveConversionState {
             mode: self.mode,
             reading: String::new(),
@@ -844,6 +1342,9 @@ impl ToraHimeEngine {
             used_correction_rag: false,
             latency_us: 0,
             english_suggestion: None,
+            cursor_reading_pos: 0,
+            cursor_display_pos: 0,
+            frozen_reading_len: 0,
         };
         committed
     }
@@ -874,6 +1375,9 @@ impl ToraHimeEngine {
             used_correction_rag: false,
             latency_us: 0,
             english_suggestion: None,
+            cursor_reading_pos: 0,
+            cursor_display_pos: 0,
+            frozen_reading_len: 0,
         };
         text.to_string()
     }
@@ -881,10 +1385,14 @@ impl ToraHimeEngine {
     pub fn clear_composing(&mut self) {
         self.raw_romaji.clear();
         self.reading.clear();
+        self.cursor_pos = 0;
         self.constraints.clear();
         self.display_pinned.clear();
         self.display_forbidden.clear();
         self.overrides.clear();
+        self.locked_prefix.clear();
+        self.prev_active_segments.clear();
+        self.human_boundary_positions.clear();
         self.has_explicit_correction = false;
         self.english_suggestion = None;
     }
@@ -905,6 +1413,54 @@ impl ToraHimeEngine {
             ng.set_incognito(incognito);
         }
     }
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(i, _)| i)
+}
+
+fn map_reading_to_display_pos(segments: &[LiveSegment], r_pos: usize) -> usize {
+    if r_pos == 0 {
+        return 0;
+    }
+    for seg in segments {
+        if r_pos <= seg.reading_start {
+            return seg.display_start;
+        }
+        if r_pos == seg.reading_end {
+            return seg.display_end;
+        }
+        if r_pos < seg.reading_end {
+            let r_span = (seg.reading_end - seg.reading_start).max(1);
+            let d_span = seg.display_end - seg.display_start;
+            let off = ((r_pos - seg.reading_start) * d_span + r_span / 2) / r_span;
+            return (seg.display_start + off).min(seg.display_end);
+        }
+    }
+    segments.last().map_or(0, |s| s.display_end)
+}
+
+fn map_display_to_reading_pos(segments: &[LiveSegment], d_pos: usize, r_len: usize) -> usize {
+    if d_pos == 0 {
+        return 0;
+    }
+    for seg in segments {
+        if d_pos <= seg.display_start {
+            return seg.reading_start.min(r_len);
+        }
+        if d_pos == seg.display_end {
+            return seg.reading_end.min(r_len);
+        }
+        if d_pos < seg.display_end {
+            let d_span = (seg.display_end - seg.display_start).max(1);
+            let r_span = seg.reading_end.saturating_sub(seg.reading_start);
+            let off = ((d_pos - seg.display_start) * r_span + d_span / 2) / d_span;
+            return (seg.reading_start + off).min(r_len);
+        }
+    }
+    r_len
 }
 
 /// Heuristic script-transition segmenter for pure `NagamochiOnly` output, respecting exact display `|` indices.
@@ -1110,5 +1666,82 @@ mod tests {
         }
         let st = eng.convert_live();
         assert_eq!(st.english_suggestion.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn test_cursor_move_insert_delete_modifier_in_middle() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        eng.append_kana("きょうはてんき");
+        let st0 = eng.convert_live_fast();
+        assert_eq!(st0.cursor_reading_pos, 7);
+        assert_eq!(st0.cursor_display_pos, st0.display_text.chars().count());
+
+        // Move left 3 chars (before てんき, right after は).
+        let st1 = eng.move_cursor(-3);
+        assert_eq!(st1.cursor_reading_pos, 4);
+        assert_eq!(st1.display_text, st0.display_text); // moving cursor does NOT commit or clear!
+
+        // Insert いい in the middle.
+        eng.append_kana("いい");
+        let st2 = eng.convert_live_fast();
+        assert_eq!(eng.reading, "きょうはいいてんき");
+        assert_eq!(st2.display_text, "今日はいい天気");
+        assert_eq!(st2.cursor_reading_pos, 6);
+
+        // Delete one char before cursor (removes one い).
+        assert!(eng.backspace());
+        assert_eq!(eng.reading, "きょうはいてんき");
+        assert_eq!(eng.cursor_pos, 5);
+
+        // Cycle modifier on character before cursor (い -> ぃ).
+        assert!(eng.apply_modifier_cycle());
+        assert_eq!(eng.reading, "きょうはぃてんき");
+
+        // Moving to position 0 makes backspace return false without corrupting reading.
+        let st_start = eng.move_cursor(-100);
+        assert_eq!(st_start.cursor_reading_pos, 0);
+        assert!(!eng.backspace());
+        assert_eq!(eng.reading, "きょうはぃてんき");
+    }
+
+    #[test]
+    fn test_prefix_auto_freeze_keeps_stable_prefix_and_unfreezes_on_edit() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        // 15 chars -> きょう (end=3) satisfies re + 12 <= r_len (15 <= 15).
+        eng.append_kana("きょうはいいてんきですねあした");
+        let st1 = eng.convert_live_fast();
+        assert!(st1.frozen_reading_len >= 3, "expected leading segment frozen: {st1:?}");
+        assert!(st1.segments[0].locked);
+
+        // Moving cursor into frozen prefix and deleting must unfreeze from edit point.
+        let frozen_end = st1.frozen_reading_len;
+        eng.move_cursor(-(eng.reading.chars().count() as isize - (frozen_end as isize - 1)));
+        assert!(eng.backspace());
+        let st2 = eng.convert_live_fast();
+        assert!(st2.frozen_reading_len < frozen_end, "expected unfreeze on prefix edit: before={frozen_end} after={}", st2.frozen_reading_len);
+    }
+
+    #[test]
+    fn test_human_boundary_and_override_preserved_on_subsequent_edits() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::MitsumeOnly);
+        eng.append_kana("きょうはいいてんきです");
+        let base = eng.convert_live_fast();
+        assert!(base.segments.len() >= 3, "expected >=3 segs: {}", base.segmented_text);
+
+        // Human overrides segment 0 (今日 -> 京) -> pins [0..3].
+        let ov = eng.select_segment_candidate(0, "京");
+        assert!(ov.display_text.starts_with("京"), "got {}", ov.display_text);
+        assert!(eng.overrides.contains_key(&(0, 3)));
+
+        // Adjusting a later boundary (inside てんき at r_pos = 8) must NOT clear the earlier override!
+        let later = eng.toggle_boundary_at_reading_pos(8);
+        assert!(later.display_text.starts_with("京"), "expected override preserved: {}", later.segmented_text);
+        assert!(eng.overrides.contains_key(&(0, 3)));
+        assert!(later.segments.iter().any(|s| s.reading_end == 8));
+        // Previously human-validated segment [0..3] should now be locked in prefix!
+        assert!(later.segments[0].locked, "expected prior human-validated segment locked: {:?}", later.segments);
     }
 }

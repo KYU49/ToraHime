@@ -126,6 +126,7 @@ class Flick12KeyView(context: Context) : View(context) {
     private var downPxY = 0f
     private var lastTouchX = 0f
     private var longPressFired = false
+    private var isRepeatingBackspace = false
     private var deleteSweepDir: DeleteSweepDirection? = null
     private var deleteSweepOriginX = 0f
     private var strokesSinceSave = 0
@@ -141,16 +142,19 @@ class Flick12KeyView(context: Context) : View(context) {
             invalidate()
         }
     }
-    private val deleteSweepRunnable = Runnable {
-        if (captureOnlyForCalibration) return@Runnable
-        val k = activeKey ?: return@Runnable
-        if (k.tap.type == "backspace" && deleteSweepDir == null) {
-            deleteSweepDir = DeleteSweepDirection.BACKWARD
-            longPressFired = true
-            deleteSweepOriginX = lastTouchX
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
-            invalidate()
+    private val repeatBackspaceRunnable = object : Runnable {
+        override fun run() {
+            if (captureOnlyForCalibration) return
+            val k = activeKey ?: return
+            if (k.tap.type == "backspace" && deleteSweepDir == null) {
+                if (!isRepeatingBackspace) {
+                    isRepeatingBackspace = true
+                    longPressFired = true
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                }
+                onKeyAction?.invoke(KeyAction("backspace"))
+                handler.postDelayed(this, 65L)
+            }
         }
     }
 
@@ -349,7 +353,7 @@ class Flick12KeyView(context: Context) : View(context) {
         // Draw 5-way Gboard flick flower popup around active key (rotated to match calibrated twist).
         val ak = activeKey
         val fm = ak?.flick
-        if (ak != null && fm != null && !longPressFired && !captureOnlyForCalibration) {
+        if (ak != null && fm != null && !longPressFired && !captureOnlyForCalibration && ak.tap.type != "backspace") {
             drawFlickPetalPopup(canvas, ak, fm, w, h)
         }
     }
@@ -420,6 +424,7 @@ class Flick12KeyView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 longPressFired = false
+                isRepeatingBackspace = false
                 deleteSweepDir = null
                 downNormX = nx
                 downNormY = ny
@@ -437,10 +442,10 @@ class Flick12KeyView(context: Context) : View(context) {
                 activeKey = key
 
                 handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(deleteSweepRunnable)
+                handler.removeCallbacks(repeatBackspaceRunnable)
                 if (!captureOnlyForCalibration) {
                     if (key?.tap?.type == "backspace") {
-                        handler.postDelayed(deleteSweepRunnable, 320L)
+                        handler.postDelayed(repeatBackspaceRunnable, 380L)
                     } else if (key?.longPress != null) {
                         handler.postDelayed(longPressRunnable, 380L)
                     }
@@ -451,6 +456,9 @@ class Flick12KeyView(context: Context) : View(context) {
             MotionEvent.ACTION_MOVE -> {
                 lastTouchX = event.x
                 val key = activeKey ?: return true
+                if (isRepeatingBackspace) {
+                    return true
+                }
                 if (deleteSweepDir != null) {
                     onDeleteSweepMove?.invoke(event.x - deleteSweepOriginX)
                     return true
@@ -458,8 +466,9 @@ class Flick12KeyView(context: Context) : View(context) {
                 val dxPx = event.x - downPxX
                 val dyPx = event.y - downPxY
                 if (!captureOnlyForCalibration && key.tap.type == "backspace") {
-                    if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, 18f * density)) {
-                        handler.removeCallbacks(deleteSweepRunnable)
+                    val thresh = 16f * density
+                    if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, thresh)) {
+                        handler.removeCallbacks(repeatBackspaceRunnable)
                         deleteSweepDir = DeleteSweepDirection.FORWARD
                         longPressFired = true
                         deleteSweepOriginX = event.x
@@ -467,8 +476,17 @@ class Flick12KeyView(context: Context) : View(context) {
                         onDeleteSweepStart?.invoke(DeleteSweepDirection.FORWARD)
                         invalidate()
                         return true
-                    } else if (hypot(dxPx, dyPx) > 18f * density) {
-                        handler.removeCallbacks(deleteSweepRunnable)
+                    } else if (DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx, dyPx, thresh)) {
+                        handler.removeCallbacks(repeatBackspaceRunnable)
+                        deleteSweepDir = DeleteSweepDirection.BACKWARD
+                        longPressFired = true
+                        deleteSweepOriginX = event.x
+                        performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
+                        onDeleteSweepStart?.invoke(DeleteSweepDirection.BACKWARD)
+                        invalidate()
+                        return true
+                    } else if (hypot(dxPx, dyPx) > thresh) {
+                        handler.removeCallbacks(repeatBackspaceRunnable)
                     }
                 }
                 val dx = nx - downNormX
@@ -490,7 +508,8 @@ class Flick12KeyView(context: Context) : View(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
-                handler.removeCallbacks(deleteSweepRunnable)
+                handler.removeCallbacks(repeatBackspaceRunnable)
+                isRepeatingBackspace = false
                 if (deleteSweepDir != null) {
                     deleteSweepDir = null
                     activeKey = null

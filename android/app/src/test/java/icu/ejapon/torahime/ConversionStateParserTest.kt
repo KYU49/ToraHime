@@ -36,6 +36,34 @@ class ConversionStateParserTest {
         assertEquals(2, st.segments.size)
         assertEquals("hello", st.englishSuggestion)
         assertTrue(st.usedMitsumeNeural && st.usedNagamochi)
+        // Legacy JSON without cursor/frozen/locked fields falls back cleanly to tail positions and false.
+        assertEquals(4, st.cursorReadingPos)
+        assertEquals(3, st.cursorDisplayPos)
+        assertEquals(0, st.frozenReadingLen)
+        assertEquals(false, st.segments[0].locked)
+
+        val extended = """
+            {
+              "mode": "hybrid",
+              "reading": "きょうはいい",
+              "display_text": "今日はいい",
+              "segmented_text": "今日|は|いい",
+              "segments": [
+                {"reading_start":0,"reading_end":3,"reading":"きょう","surface":"今日","display_start":0,"display_end":2,"locked":true},
+                {"reading_start":3,"reading_end":4,"reading":"は","surface":"は","display_start":2,"display_end":3,"locked":false},
+                {"reading_start":4,"reading_end":6,"reading":"いい","surface":"いい","display_start":3,"display_end":5,"locked":false}
+              ],
+              "cursor_reading_pos": 3,
+              "cursor_display_pos": 2,
+              "frozen_reading_len": 3
+            }
+        """.trimIndent()
+        val stExt = ConversionStateParser.parseLiveState(extended)
+        assertTrue(stExt.segments[0].locked)
+        assertEquals(false, stExt.segments[1].locked)
+        assertEquals(3, stExt.cursorReadingPos)
+        assertEquals(2, stExt.cursorDisplayPos)
+        assertEquals(3, stExt.frozenReadingLen)
     }
 
     @Test
