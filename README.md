@@ -1,5 +1,12 @@
 # 寅姫 (ToraHime)
 
+> [!WARNING]
+> **開発中（Experimental / Alpha）— まだ実用段階ではありません**
+>
+> 現在、初期プロトタイプ・動作検証の段階であり、日常利用には適していません。仕様や設定形式は予告なく破壊的に変更される可能性があります。
+>
+> 未完了の主な項目：Android 実機での全面検証・調整、大規模辞書（`MTSMDICT`）ビルドパイプライン、Windows TSF 実装（Phase 2）。
+
 **寅姫 (ToraHime)** は、**Pure Rust + SIMD** による独自最適化推論エンジンをコアに持ち、**Mitsume** と **Nagamochi (RWKV-7)** のハイブリッド変換（および各単体モード）に対応した、Android / Windows 向けオープンソース日本語 IME です。
 
 ライセンス: **GNU AGPL-3.0-or-later**（外部モデル・辞書ライセンスは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照）
