@@ -25,6 +25,7 @@ char* torahime_append_romaji(ToraHimeHandle* handle, const char* ch_utf8);
 char* torahime_backspace(ToraHimeHandle* handle);
 char* torahime_cycle_modifier(ToraHimeHandle* handle);
 char* torahime_toggle_boundary_display(ToraHimeHandle* handle, int32_t display_char_idx);
+char* torahime_toggle_boundary_reading(ToraHimeHandle* handle, int32_t reading_char_idx);
 char* torahime_segment_candidates_json(ToraHimeHandle* handle, int32_t seg_idx);
 char* torahime_select_candidate(ToraHimeHandle* handle, int32_t seg_idx, const char* surface_utf8);
 char* torahime_commit(ToraHimeHandle* handle);

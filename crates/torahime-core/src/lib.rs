@@ -1014,6 +1014,59 @@ mod tests {
     }
 
     #[test]
+    fn test_toggle_boundary_at_reading_pos_splits_and_merges_cleanly() {
+        for mode in [EngineMode::LexiconOnly, EngineMode::MitsumeOnly] {
+            let mut eng = ToraHimeEngine::new_fallback();
+            eng.set_mode(mode);
+            eng.append_kana("きょうはいいてんきです");
+            let base = eng.convert_live_fast();
+            assert!(
+                base.segments.len() >= 2,
+                "mode={mode:?}: expected multiple segments: {}",
+                base.segmented_text
+            );
+
+            // Delete existing divider after きょう (reading_pos = 3) -> merges segments.
+            let div_rpos = 3usize;
+            assert!(
+                base.segments.iter().any(|s| s.reading_end == div_rpos),
+                "mode={mode:?}: expected initial segment ending at r_pos={div_rpos}, got {:?}",
+                base.segments
+            );
+            let merged = eng.toggle_boundary_at_reading_pos(div_rpos);
+            assert!(
+                merged.segments.len() < base.segments.len(),
+                "mode={mode:?}: expected merge at r_pos={div_rpos}: before={} after={}",
+                base.segmented_text,
+                merged.segmented_text
+            );
+
+            // Insert divider inside きょう (reading_pos = 1) -> splits segment.
+            let split = eng.toggle_boundary_at_reading_pos(1);
+            assert!(
+                split.segments.len() > merged.segments.len(),
+                "mode={mode:?}: expected split at r_pos=1: before={} after={}",
+                merged.segmented_text,
+                split.segmented_text
+            );
+            assert!(
+                split.segments.iter().any(|s| s.reading_end == 1),
+                "mode={mode:?}: expected segment ending at reading_end=1, got {:?}",
+                split.segments
+            );
+
+            // Delete the newly added divider at reading_pos = 1 -> merges back.
+            let remerged = eng.toggle_boundary_at_reading_pos(1);
+            assert!(
+                remerged.segments.len() < split.segments.len(),
+                "mode={mode:?}: expected re-merge at r_pos=1: before={} after={}",
+                split.segmented_text,
+                remerged.segmented_text
+            );
+        }
+    }
+
+    #[test]
     fn test_seamless_romaji_and_english_suggestion() {
         let mut eng = ToraHimeEngine::new_fallback();
         for ch in "hello".chars() {

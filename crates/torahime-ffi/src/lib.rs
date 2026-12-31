@@ -162,6 +162,19 @@ pub unsafe extern "C" fn torahime_toggle_boundary_display(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn torahime_toggle_boundary_reading(
+    handle: *mut ToraHimeHandle,
+    reading_char_idx: i32,
+) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("{}".into());
+    }
+    let h = &mut *handle;
+    let st = h.engine.toggle_boundary_at_reading_pos(reading_char_idx.max(0) as usize);
+    to_c_string(serde_json::to_string(&st).unwrap_or_else(|_| "{}".into()))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn torahime_segment_candidates_json(
     handle: *mut ToraHimeHandle,
     seg_idx: i32,

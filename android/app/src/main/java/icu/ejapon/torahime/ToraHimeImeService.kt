@@ -117,6 +117,14 @@ class ToraHimeImeService : InputMethodService() {
         }
 
         barView = LiveConversionBarView(this).apply {
+            onToggleReadingBoundary = { readingIdx ->
+                mainHandler.removeCallbacks(refineRunnable)
+                val gen = inputGen.incrementAndGet()
+                hasPendingComposing = true
+                runEngine({ ToraHimeNative.toggleBoundaryReading(readingIdx) }) { json ->
+                    applyStateJson(json, gen)
+                }
+            }
             onToggleBoundary = { displayIdx ->
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = inputGen.incrementAndGet()
@@ -126,9 +134,6 @@ class ToraHimeImeService : InputMethodService() {
                 }
             }
             onSegmentTapped = { segIdx, screenX, anchor ->
-                val seg = currentState.segments.getOrNull(segIdx)
-                val canSplit = seg != null && (seg.displayEnd - seg.displayStart) > 1
-                val canMergeRight = seg != null && segIdx < currentState.segments.size - 1
                 engineExec.execute {
                     if (!ToraHimeNative.ensureLoaded()) return@execute
                     val cands = ConversionStateParser.parseCandidates(ToraHimeNative.segmentCandidates(segIdx))
@@ -136,30 +141,7 @@ class ToraHimeImeService : InputMethodService() {
                         candidatePopup.show(
                             anchor = anchor,
                             screenX = screenX,
-                            candidates = cands,
-                            canSplit = canSplit,
-                            canMergeRight = canMergeRight,
-                            onSplit = {
-                                if (seg != null) {
-                                    mainHandler.removeCallbacks(refineRunnable)
-                                    val gen = inputGen.incrementAndGet()
-                                    hasPendingComposing = true
-                                    val mid = seg.displayStart + ((seg.displayEnd - seg.displayStart) / 2).coerceAtLeast(1)
-                                    runEngine({ ToraHimeNative.toggleBoundary(mid) }) { j ->
-                                        applyStateJson(j, gen)
-                                    }
-                                }
-                            },
-                            onMergeRight = {
-                                if (seg != null) {
-                                    mainHandler.removeCallbacks(refineRunnable)
-                                    val gen = inputGen.incrementAndGet()
-                                    hasPendingComposing = true
-                                    runEngine({ ToraHimeNative.toggleBoundary(seg.displayEnd) }) { j ->
-                                        applyStateJson(j, gen)
-                                    }
-                                }
-                            }
+                            candidates = cands
                         ) { surface ->
                             mainHandler.removeCallbacks(refineRunnable)
                             val gen = inputGen.incrementAndGet()
@@ -213,7 +195,7 @@ class ToraHimeImeService : InputMethodService() {
                 imm?.showInputMethodPicker()
             }
         }
-        root.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+        root.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64)))
 
         val kbHeight = dp(248)
         bodyContainer = FrameLayout(this)

@@ -273,6 +273,19 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_togg
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_toggleBoundaryReading(
+    mut env: JNIEnv,
+    _class: JClass,
+    reading_idx: jint,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        let st = eng.toggle_boundary_at_reading_pos(reading_idx.max(0) as usize);
+        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_segmentCandidates(
     mut env: JNIEnv,
     _class: JClass,

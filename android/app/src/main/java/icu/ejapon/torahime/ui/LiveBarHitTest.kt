@@ -3,25 +3,97 @@ package icu.ejapon.torahime.ui
 import icu.ejapon.torahime.model.LiveSegment
 import kotlin.math.abs
 
+data class ReadingBoundarySlot(
+    val readingPos: Int,
+    val x: Float,
+    val isExistingDivider: Boolean
+)
+
+data class SegmentColumnBounds(
+    val segmentIndex: Int,
+    val leftX: Float,
+    val rightX: Float
+)
+
 sealed class BarTapResult {
-    /** Tap hit an existing `|` divider (merge) or an inter-character gap inside a segment (split). */
+    /** Tap hit an existing `|` divider (merge) or an inter-character gap inside a segment (split) on the legacy 1-row bar. */
     data class ToggleBoundary(val displayCharIdx: Int) : BarTapResult()
-    /** Tap hit the body of a segment to open its candidate popup. */
+    /** Tap hit the TOP reading row to delete or insert a `|` boundary at an exact reading character index. */
+    data class ToggleReadingBoundary(val readingPos: Int) : BarTapResult()
+    /** Tap hit the BOTTOM conversion row to open the candidate popup for a segment. */
     data class OpenSegmentCandidates(val segmentIndex: Int) : BarTapResult()
     object None : BarTapResult()
 }
 
 /**
- * Pure geometry hit-tester for the real-time conversion bar (unit-tested on JVM).
- *
- * @param tapX X coordinate in content space (including scroll offset).
- * @param charEdges Length = `displayText.length + 1`, where `charEdges[i]` is the left edge of char `i`
- *                  and `charEdges[last]` is the right edge of the last char.
- * @param segments Active conversion segments.
- * @param dividerRadiusPx Tap radius around an existing `|` divider to delete it.
- * @param splitGapRadiusPx Tap radius around an internal inter-character gap to insert `|`.
+ * Pure geometry hit-tester for the live conversion bar (unit-tested on JVM).
+ * Supports both the dedicated 2-row layout (`resolveTwoRowTap`: top = reading/boundary, bottom = candidates)
+ * and the legacy single-row layout (`resolveBarTap`).
  */
 object LiveBarHitTest {
+
+    fun resolveTwoRowTap(
+        tapX: Float,
+        tapY: Float,
+        splitY: Float,
+        readingSlots: List<ReadingBoundarySlot>,
+        segmentCols: List<SegmentColumnBounds>,
+        existingDividerRadiusPx: Float,
+        gapSnapRadiusPx: Float,
+        segmentTapPadPx: Float
+    ): BarTapResult {
+        if (tapY < splitY) {
+            // TOP row: strictly reading boundary editing (never opens candidates).
+            if (readingSlots.isEmpty()) return BarTapResult.None
+
+            var bestDivDist = Float.MAX_VALUE
+            var bestDivPos = -1
+            for (slot in readingSlots) {
+                if (!slot.isExistingDivider) continue
+                val d = abs(tapX - slot.x)
+                if (d <= existingDividerRadiusPx && d < bestDivDist) {
+                    bestDivDist = d
+                    bestDivPos = slot.readingPos
+                }
+            }
+            if (bestDivPos >= 0) {
+                return BarTapResult.ToggleReadingBoundary(bestDivPos)
+            }
+
+            var bestGapDist = Float.MAX_VALUE
+            var bestGapPos = -1
+            for (slot in readingSlots) {
+                if (slot.isExistingDivider) continue
+                val d = abs(tapX - slot.x)
+                if (d <= gapSnapRadiusPx && d < bestGapDist) {
+                    bestGapDist = d
+                    bestGapPos = slot.readingPos
+                }
+            }
+            return if (bestGapPos >= 0) {
+                BarTapResult.ToggleReadingBoundary(bestGapPos)
+            } else {
+                BarTapResult.None
+            }
+        }
+
+        // BOTTOM row: strictly candidate tap (never toggles boundaries).
+        if (segmentCols.isEmpty()) return BarTapResult.None
+        var bestSeg = -1
+        var bestCenterDist = Float.MAX_VALUE
+        for (col in segmentCols) {
+            if (tapX >= col.leftX - segmentTapPadPx && tapX <= col.rightX + segmentTapPadPx) {
+                val center = (col.leftX + col.rightX) * 0.5f
+                val dist = abs(tapX - center)
+                if (dist < bestCenterDist) {
+                    bestCenterDist = dist
+                    bestSeg = col.segmentIndex
+                }
+            }
+        }
+        return if (bestSeg >= 0) BarTapResult.OpenSegmentCandidates(bestSeg) else BarTapResult.None
+    }
+
     fun resolveBarTap(
         tapX: Float,
         charEdges: FloatArray,

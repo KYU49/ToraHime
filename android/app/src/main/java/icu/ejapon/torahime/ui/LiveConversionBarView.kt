@@ -20,15 +20,14 @@ import icu.ejapon.torahime.model.LiveSegment
 import kotlin.math.abs
 
 /**
- * Real-time Japanese conversion bar replacing the traditional candidate strip.
- * Renders live converted text with crisp vertical `|` segment dividers and faint `·` split hints:
- * - Tap an existing `|` to merge adjacent segments.
- * - Tap an inter-character gap (`·`) inside a segment to insert `|` and split.
- * - Tap a segment body to open its alternate candidate popup (with Split/Merge actions).
- * - Compact `🌐` button next to `⚙` opens the Android IME switcher.
+ * Two-row real-time Japanese conversion bar:
+ * - **Top row**: smaller reading (読みがな) with `|` dividers & faint `·` gap hints — strictly for boundary editing.
+ * - **Bottom row**: converted surface text pills — strictly for tapping to open segment candidates.
+ * - Left compact vertical stack hosts `⚙` (settings) and `🌐` (system IME picker) to maximize bar width.
  */
 class LiveConversionBarView(context: Context) : LinearLayout(context) {
 
+    var onToggleReadingBoundary: ((Int) -> Unit)? = null
     var onToggleBoundary: ((Int) -> Unit)? = null
     var onSegmentTapped: ((segIdx: Int, anchorX: Int, anchorView: View) -> Unit)? = null
     var onCommitClicked: (() -> Unit)? = null
@@ -42,35 +41,37 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
     private val englishChip: TextView
     private val commitBtn: TextView
     private val undoBtn: TextView
+    private var lastReadingLen = 0
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setBackgroundColor(ContextCompat.getColor(context, R.color.th_bar_bg))
-        val padH = dp(4)
-        setPadding(padH, dp(4), padH, dp(4))
+        setPadding(dp(4), dp(3), dp(4), dp(3))
 
+        val leftStack = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+        }
         val settingsIcon = TextView(context).apply {
             text = "⚙"
-            textSize = 18f
+            textSize = 15f
             gravity = Gravity.CENTER
             contentDescription = "設定を開く"
             setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
-            setPadding(dp(7), dp(6), dp(5), dp(6))
             setOnClickListener { onOpenSettingsClicked?.invoke() }
         }
-        addView(settingsIcon, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)))
-
         val imePickerIcon = TextView(context).apply {
             text = "🌐"
-            textSize = 15f
+            textSize = 13f
             gravity = Gravity.CENTER
             contentDescription = "キーボードを切替"
             setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
-            setPadding(dp(4), dp(6), dp(7), dp(6))
             setOnClickListener { onOpenImePickerClicked?.invoke() }
         }
-        addView(imePickerIcon, LayoutParams(LayoutParams.WRAP_CONTENT, dp(38)))
+        leftStack.addView(settingsIcon, LayoutParams(dp(36), dp(28)))
+        leftStack.addView(imePickerIcon, LayoutParams(dp(36), dp(28)))
+        addView(leftStack, LayoutParams(dp(36), LayoutParams.WRAP_CONTENT))
 
         englishChip = TextView(context).apply {
             visibility = GONE
@@ -91,14 +92,14 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         })
 
         textCanvas = ConversionStripCanvas(context).apply {
-            onTapBoundary = { idx -> onToggleBoundary?.invoke(idx) }
+            onTapReadingBoundary = { rPos -> onToggleReadingBoundary?.invoke(rPos) }
             onTapSegment = { segIdx, rawX -> onSegmentTapped?.invoke(segIdx, rawX, this) }
         }
         scrollView = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
             addView(textCanvas, FrameLayoutLayoutParams())
         }
-        addView(scrollView, LayoutParams(0, dp(42), 1f))
+        addView(scrollView, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
 
         undoBtn = TextView(context).apply {
             text = context.getString(R.string.undo_button)
@@ -126,7 +127,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
             setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener { onCommitClicked?.invoke() }
         }
-        addView(commitBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(34)).apply {
+        addView(commitBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(36)).apply {
             marginStart = dp(6)
         })
     }
@@ -144,11 +145,15 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         textCanvas.hintText = if (isEnglish12Key) {
             "12キー英語 — あa長押しでQWERTY"
         } else {
-            "寅姫 — 入力すると変換表示（｜で文節編集）"
+            "上: 読みの区切り(｜)編集 ／ 下: 変換候補タップ"
         }
-        textCanvas.setConversion(state.displayText, state.segments)
-        scrollView.post {
-            scrollView.fullScroll(View.FOCUS_RIGHT)
+        val shouldScrollRight = state.reading.length > lastReadingLen
+        lastReadingLen = state.reading.length
+        textCanvas.setConversion(state.reading, state.displayText, state.segments)
+        if (shouldScrollRight) {
+            scrollView.post {
+                scrollView.fullScroll(View.FOCUS_RIGHT)
+            }
         }
     }
 
@@ -162,25 +167,46 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
 }
 
 private class ConversionStripCanvas(context: Context) : View(context) {
-    var onTapBoundary: ((Int) -> Unit)? = null
+    var onTapReadingBoundary: ((Int) -> Unit)? = null
     var onTapSegment: ((segIdx: Int, screenX: Int) -> Unit)? = null
-    var hintText: String = "寅姫 — 入力すると変換表示（｜で文節編集）"
+    var hintText: String = "上: 読みの区切り(｜)編集 ／ 下: 変換候補タップ"
 
+    private data class SegColLayout(
+        val colLeft: Float,
+        val colRight: Float,
+        val readText: String,
+        val readStartX: Float,
+        val readCharWidths: FloatArray,
+        val surface: String
+    )
+
+    private var readingText: String = ""
     private var displayText: String = ""
-    private var segments: List<LiveSegment> = emptyList()
-    private var charEdges: FloatArray = floatArrayOf(0f)
+    private var segLayouts: List<SegColLayout> = emptyList()
+    private var readingSlots: List<ReadingBoundarySlot> = emptyList()
+    private var segmentCols: List<SegmentColumnBounds> = emptyList()
+    private var contentEndX: Float = 0f
 
     private val density = resources.displayMetrics.density
-    private val sp20 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20f, resources.displayMetrics)
-    private val sp12 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12.5f, resources.displayMetrics)
+    private val sp19 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 19f, resources.displayMetrics)
+    private val sp12 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics)
 
-    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val surfacePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_fg)
-        textSize = sp20
+        textSize = sp19
+        textAlign = Paint.Align.CENTER
+    }
+    private val readingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = ContextCompat.getColor(context, R.color.th_key_sub)
+        textSize = sp12
+        textAlign = Paint.Align.LEFT
     }
     private val hintPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
         textSize = sp12
+    }
+    private val topStripBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x121A73E8
     }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_divider)
@@ -189,109 +215,158 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     }
     private val splitHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_sub)
-        alpha = 90
+        alpha = 115
     }
     private val segBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_bg)
     }
 
+    private val reusableRect = RectF()
     private var downX = 0f
     private var downY = 0f
     private val touchSlop = 14f * density
-    private val padH = 10f * density
-    private val dividerGap = 14f * density
-    private val interCharGap = 2.5f * density
-    private val divRadius = 18f * density
-    private val splitRadius = 11f * density
+    private val padH = 8f * density
+    private val colPadH = 4f * density
+    private val minColW = 26f * density
+    private val readingCharGap = 3.5f * density
+    private val segDividerGap = 14f * density
+    private val existingDividerRadiusPx = 18f * density
+    private val gapSnapRadiusPx = 22f * density
+    private val segmentTapPadPx = 6f * density
 
-    fun setConversion(text: String, segs: List<LiveSegment>) {
+    fun setConversion(reading: String, text: String, segs: List<LiveSegment>) {
+        readingText = reading
         displayText = text
-        segments = segs
-        recomputeEdges()
+        recomputeLayout(segs)
         requestLayout()
         invalidate()
     }
 
-    private fun recomputeEdges() {
-        val len = displayText.length
-        val edges = FloatArray(len + 1)
-        val dividerSet = HashSet<Int>()
-        for (i in 0 until segments.size - 1) {
-            dividerSet.add(segments[i].displayEnd)
+    private fun recomputeLayout(segs: List<LiveSegment>) {
+        if (segs.isEmpty()) {
+            segLayouts = emptyList()
+            readingSlots = emptyList()
+            segmentCols = emptyList()
+            contentEndX = padH * 2f
+            return
         }
+        val totalReadingLen = readingText.codePointCount(0, readingText.length)
+        val layouts = ArrayList<SegColLayout>(segs.size)
+        val slots = ArrayList<ReadingBoundarySlot>(totalReadingLen + segs.size)
+        val cols = ArrayList<SegmentColumnBounds>(segs.size)
+
         var curX = padH
-        edges[0] = curX
-        for (i in 0 until len) {
-            val w = textPaint.measureText(displayText, i, i + 1)
-            curX += w
-            val nextIdx = i + 1
-            if (dividerSet.contains(nextIdx)) {
-                edges[nextIdx] = curX + dividerGap * 0.5f
-                curX += dividerGap
-            } else if (nextIdx < len) {
-                edges[nextIdx] = curX + interCharGap * 0.5f
-                curX += interCharGap
+        for ((idx, seg) in segs.withIndex()) {
+            val rText = seg.reading.ifEmpty { seg.surface }
+            val rLen = rText.length
+            val charWidths = FloatArray(rLen)
+            var readW = 0f
+            for (k in 0 until rLen) {
+                val w = readingPaint.measureText(rText, k, k + 1)
+                charWidths[k] = w
+                readW += w
+                if (k < rLen - 1) readW += readingCharGap
+            }
+            val surfW = surfacePaint.measureText(seg.surface)
+            val colW = maxOf(readW, surfW, minColW) + colPadH * 2f
+            val colLeft = curX
+            val colRight = curX + colW
+            val readStartX = colLeft + (colW - readW) * 0.5f
+
+            layouts.add(
+                SegColLayout(
+                    colLeft = colLeft,
+                    colRight = colRight,
+                    readText = rText,
+                    readStartX = readStartX,
+                    readCharWidths = charWidths,
+                    surface = seg.surface
+                )
+            )
+            cols.add(SegmentColumnBounds(segmentIndex = idx, leftX = colLeft, rightX = colRight))
+
+            // Record internal kana gaps strictly inside this segment for inserting `|`.
+            var rx = readStartX
+            for (k in 0 until rLen - 1) {
+                rx += charWidths[k]
+                val gapX = rx + readingCharGap * 0.5f
+                val rPos = seg.readingStart + k + 1
+                if (rPos in 1 until totalReadingLen && rPos < seg.readingEnd) {
+                    slots.add(ReadingBoundarySlot(readingPos = rPos, x = gapX, isExistingDivider = false))
+                }
+                rx += readingCharGap
+            }
+
+            if (idx < segs.size - 1) {
+                val divX = colRight + segDividerGap * 0.5f
+                if (seg.readingEnd in 1 until totalReadingLen) {
+                    slots.add(ReadingBoundarySlot(readingPos = seg.readingEnd, x = divX, isExistingDivider = true))
+                }
+                curX = colRight + segDividerGap
             } else {
-                edges[nextIdx] = curX
+                curX = colRight
             }
         }
-        charEdges = edges
+        segLayouts = layouts
+        readingSlots = slots
+        segmentCols = cols
+        contentEndX = curX + padH
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val minW = if (displayText.isEmpty()) (180f * density).toInt() else 0
-        val w = (charEdges.lastOrNull() ?: 0f) + padH
+        val minW = if (displayText.isEmpty() && readingText.isEmpty()) (220f * density).toInt() else 0
         val h = MeasureSpec.getSize(heightMeasureSpec)
-        setMeasuredDimension(maxOf(minW, w.toInt()), h)
+        setMeasuredDimension(maxOf(minW, contentEndX.toInt()), h)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val cy = height * 0.5f
-        if (displayText.isEmpty()) {
+        val h = height.toFloat()
+        if (segLayouts.isEmpty()) {
             val fm = hintPaint.fontMetrics
-            canvas.drawText(hintText, padH, cy - (fm.ascent + fm.descent) * 0.5f, hintPaint)
+            canvas.drawText(hintText, padH, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, hintPaint)
             return
         }
 
-        val fm = textPaint.fontMetrics
-        val baseline = cy - (fm.ascent + fm.descent) * 0.5f
-        val rect = RectF()
-        val dividerSet = HashSet<Int>()
-        for (i in 0 until segments.size - 1) {
-            dividerSet.add(segments[i].displayEnd)
+        val splitY = h * 0.44f
+        val topCy = (splitY + 1f * density) * 0.5f
+        val botTop = splitY + 2f * density
+        val botBottom = h - 2f * density
+        val botCy = (botTop + botBottom) * 0.5f
+
+        val readFm = readingPaint.fontMetrics
+        val readBase = topCy - (readFm.ascent + readFm.descent) * 0.5f
+        val surfFm = surfacePaint.fontMetrics
+        val surfBase = botCy - (surfFm.ascent + surfFm.descent) * 0.5f
+
+        // Subtle tinted strip behind the TOP reading/boundary zone.
+        val firstLeft = segLayouts.first().colLeft
+        val lastRight = segLayouts.last().colRight
+        reusableRect.set(firstLeft - 2f * density, 2f * density, lastRight + 2f * density, splitY - 2f * density)
+        canvas.drawRoundRect(reusableRect, 6f * density, 6f * density, topStripBgPaint)
+
+        // Draw each segment column: reading text on top, clean rounded candidate pill on bottom.
+        for (col in segLayouts) {
+            var rx = col.readStartX
+            for (k in col.readText.indices) {
+                canvas.drawText(col.readText, k, k + 1, rx, readBase, readingPaint)
+                rx += col.readCharWidths[k]
+                if (k < col.readText.length - 1) {
+                    val dotX = rx + readingCharGap * 0.5f
+                    canvas.drawCircle(dotX, topCy, 1.3f * density, splitHintPaint)
+                    rx += readingCharGap
+                }
+            }
+
+            reusableRect.set(col.colLeft, botTop, col.colRight, botBottom)
+            canvas.drawRoundRect(reusableRect, 8f * density, 8f * density, segBgPaint)
+            canvas.drawText(col.surface, (col.colLeft + col.colRight) * 0.5f, surfBase, surfacePaint)
         }
 
-        // Rounded pill behind each segment for crisp grouping.
-        for (seg in segments) {
-            val ds = seg.displayStart.coerceIn(0, charEdges.size - 1)
-            val de = seg.displayEnd.coerceIn(0, charEdges.size - 1)
-            val left = charEdges[ds] + if (ds > 0) dividerGap * 0.28f else 0f
-            val right = charEdges[de] - if (dividerSet.contains(de)) dividerGap * 0.28f else 0f
-            if (right > left) {
-                rect.set(left - 2f * density, 4f * density, right + 2f * density, height - 4f * density)
-                canvas.drawRoundRect(rect, 8f * density, 8f * density, segBgPaint)
-            }
-        }
-
-        // Characters, bold `|` segment dividers, and faint `·` split hints inside multi-char segments.
-        var curX = padH
-        val len = displayText.length
-        for (i in 0 until len) {
-            val ch = displayText.substring(i, i + 1)
-            val w = textPaint.measureText(ch)
-            canvas.drawText(ch, curX, baseline, textPaint)
-            curX += w
-            val nextIdx = i + 1
-            if (dividerSet.contains(nextIdx)) {
-                val divX = curX + dividerGap * 0.5f
-                canvas.drawLine(divX, 7f * density, divX, height - 7f * density, dividerPaint)
-                curX += dividerGap
-            } else if (nextIdx < len) {
-                val dotX = curX + interCharGap * 0.5f
-                canvas.drawCircle(dotX, height - 8.5f * density, 1.4f * density, splitHintPaint)
-                curX += interCharGap
-            }
+        // Bold vertical `|` dividers strictly inside the TOP reading zone.
+        for (slot in readingSlots) {
+            if (!slot.isExistingDivider) continue
+            canvas.drawLine(slot.x, 4f * density, slot.x, splitY - 4f * density, dividerPaint)
         }
     }
 
@@ -304,7 +379,7 @@ private class ConversionStripCanvas(context: Context) : View(context) {
             }
             MotionEvent.ACTION_UP -> {
                 if (abs(event.x - downX) < touchSlop && abs(event.y - downY) < touchSlop) {
-                    handleTap(event.x)
+                    handleTap(event.x, event.y)
                     performClick()
                 }
                 return true
@@ -315,9 +390,22 @@ private class ConversionStripCanvas(context: Context) : View(context) {
 
     override fun performClick(): Boolean = super.performClick()
 
-    private fun handleTap(x: Float) {
-        when (val res = LiveBarHitTest.resolveBarTap(x, charEdges, segments, divRadius, splitRadius)) {
-            is BarTapResult.ToggleBoundary -> onTapBoundary?.invoke(res.displayCharIdx)
+    private fun handleTap(x: Float, y: Float) {
+        val splitY = height * 0.44f
+        when (
+            val res = LiveBarHitTest.resolveTwoRowTap(
+                tapX = x,
+                tapY = y,
+                splitY = splitY,
+                readingSlots = readingSlots,
+                segmentCols = segmentCols,
+                existingDividerRadiusPx = existingDividerRadiusPx,
+                gapSnapRadiusPx = gapSnapRadiusPx,
+                segmentTapPadPx = segmentTapPadPx
+            )
+        ) {
+            is BarTapResult.ToggleReadingBoundary -> onTapReadingBoundary?.invoke(res.readingPos)
+            is BarTapResult.ToggleBoundary -> onTapReadingBoundary?.invoke(res.displayCharIdx)
             is BarTapResult.OpenSegmentCandidates -> {
                 val loc = IntArray(2)
                 getLocationOnScreen(loc)

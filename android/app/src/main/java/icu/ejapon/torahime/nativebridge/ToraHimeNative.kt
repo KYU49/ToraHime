@@ -43,6 +43,7 @@ object ToraHimeNative {
     external fun cycleModifierFast(): String
     external fun refineLive(): String
     external fun toggleBoundary(displayIdx: Int): String
+    external fun toggleBoundaryReading(readingIdx: Int): String
     external fun segmentCandidates(segIdx: Int): String
     external fun selectCandidate(segIdx: Int, surface: String): String
     external fun commit(): String
