@@ -130,6 +130,8 @@ class ToraHimeImeService : InputMethodService() {
         initEngineAsync()
     }
 
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
     override fun onCreateInputView(): View {
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -140,6 +142,10 @@ class ToraHimeImeService : InputMethodService() {
         }
 
         val outerFrame = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
             setBackgroundColor(ContextCompat.getColor(this@ToraHimeImeService, R.color.th_bg))
         }
         // Apply Android 15 navigation bar / display cutout insets cleanly at the bottom and sides.
@@ -246,9 +252,11 @@ class ToraHimeImeService : InputMethodService() {
                 showPanel(PanelMode.CLIPBOARD)
             }
         }
-        mainColumn.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)))
-
+        val barHeight = dp(58)
         val kbHeight = dp(248)
+        val totalImeHeight = barHeight + kbHeight
+        mainColumn.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, barHeight))
+
         bodyContainer = FrameLayout(this)
 
         petalOverlay = FlickPetalOverlayView(this)
@@ -342,8 +350,8 @@ class ToraHimeImeService : InputMethodService() {
         bodyContainer.addView(clipboardPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
         mainColumn.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kbHeight))
 
-        outerFrame.addView(mainColumn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        outerFrame.addView(petalOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        outerFrame.addView(mainColumn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, totalImeHeight))
+        outerFrame.addView(petalOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, totalImeHeight))
 
         reloadLayoutsFromPrefs()
         showPanel(activeKeyboardMode)
