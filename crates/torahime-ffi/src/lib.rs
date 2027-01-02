@@ -428,3 +428,68 @@ pub unsafe extern "C" fn torahime_fit_distortion_from_strokes_json(
     to_c_string(json)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn torahime_load_torahime_engine_gguf(
+    handle: *mut ToraHimeHandle,
+    gguf_path_utf8: *const c_char,
+    repack_q8: i32,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let path = cstr_to_str(gguf_path_utf8);
+    catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let h = &mut *handle;
+        if h.engine
+            .load_torahime_engine_gguf(Path::new(path), repack_q8 != 0, 64, None)
+            .is_ok()
+        {
+            0
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-3)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn torahime_set_addon_dict_files(
+    handle: *mut ToraHimeHandle,
+    paths_newline_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let s = cstr_to_str(paths_newline_utf8);
+    let paths: Vec<&Path> = s
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(Path::new)
+        .collect();
+    (*handle).engine.set_addon_dict_files(&paths) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn torahime_set_glide_config_json(
+    handle: *mut ToraHimeHandle,
+    config_json: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Ok(cfg) = serde_json::from_str::<torahime_core::GlideConfig>(cstr_to_str(config_json)) else {
+        return -2;
+    };
+    (*handle).engine.glide_cfg = cfg;
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn torahime_get_glide_config_json(handle: *mut ToraHimeHandle) -> *mut c_char {
+    if handle.is_null() {
+        return to_c_string("{}".into());
+    }
+    to_c_string(serde_json::to_string(&(*handle).engine.glide_cfg).unwrap_or_else(|_| "{}".into()))
+}
+

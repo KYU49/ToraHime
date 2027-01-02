@@ -11,7 +11,7 @@ use std::time::Instant;
 use thiserror::Error;
 use torahime_tensor::{logsumexp, TensorError, ThreadPool};
 
-pub use model::{Rwkv7Config, Rwkv7Model, Rwkv7Scratch};
+pub use model::{normalize_2d_gguf_dims, Rwkv7Config, Rwkv7Model, Rwkv7Scratch};
 pub use state::{CompactRwkv7State, HistoryRecord, HistoryStateManager, Rwkv7State};
 pub use tokenizer::{NagamochiTokenizer, BOS_ID, EOS_ID, PAD_ID, UNK_ID};
 
@@ -162,17 +162,20 @@ impl NagamochiEngine {
         self.history.incognito = incognito;
     }
 
-    /// Prepares `self.prompt_state` and `self.cached_first_logits` for the given prompt,
-    /// reusing the cached prefix state whenever the new prompt extends the previously cached prompt!
+    /// Prepares `self.prompt_state` and `self.cached_first_logits` for the given prompt and optional
+    /// on-demand dictionary prefix injections, reusing the cached prefix state whenever the new
+    /// prompt extends the previously cached prompt!
     /// Returns `None` if cancelled before completion (leaving cache untouched).
-    fn prepare_prompt_cancellable(
+    fn prepare_prompt_cancellable_with_injections(
         &mut self,
         katakana_reading: &str,
         left_context: &str,
         right_context: &str,
+        dict_pairs: &[(String, String)],
         cancel: Option<&AtomicBool>,
     ) -> Option<bool> {
-        let prompt_ids = self.tokenizer.build_prompt(
+        let prompt_ids = self.tokenizer.build_prompt_with_injections(
+            dict_pairs,
             self.reference_text.as_deref(),
             left_context,
             right_context,
@@ -232,6 +235,22 @@ impl NagamochiEngine {
         self.cached_prompt_state.copy_from(&self.prompt_state);
         self.cached_first_logits.copy_from_slice(&self.scratch.logits);
         Some(used_rag)
+    }
+
+    fn prepare_prompt_cancellable(
+        &mut self,
+        katakana_reading: &str,
+        left_context: &str,
+        right_context: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<bool> {
+        self.prepare_prompt_cancellable_with_injections(
+            katakana_reading,
+            left_context,
+            right_context,
+            &[],
+            cancel,
+        )
     }
 
     #[allow(dead_code)]
@@ -343,9 +362,36 @@ impl NagamochiEngine {
         budget_ms: u64,
         cancel: Option<&AtomicBool>,
     ) -> Option<NagamochiGeneration> {
+        self.generate_cancellable_with_injections(
+            katakana_reading,
+            left_context,
+            right_context,
+            &[],
+            max_new_tokens,
+            budget_ms,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_cancellable_with_injections(
+        &mut self,
+        katakana_reading: &str,
+        left_context: &str,
+        right_context: &str,
+        dict_pairs: &[(String, String)],
+        max_new_tokens: usize,
+        budget_ms: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<NagamochiGeneration> {
         let start = Instant::now();
-        let used_rag =
-            self.prepare_prompt_cancellable(katakana_reading, left_context, right_context, cancel)?;
+        let used_rag = self.prepare_prompt_cancellable_with_injections(
+            katakana_reading,
+            left_context,
+            right_context,
+            dict_pairs,
+            cancel,
+        )?;
         self.scratch.logits.copy_from_slice(&self.cached_first_logits);
 
         // Measure decode budget separately from prefill so a long prompt never aborts at 0 tokens.
@@ -558,5 +604,20 @@ mod tests {
         assert!(mgr.undo_last_commit());
         assert_eq!(mgr.snapshot_count(), 0);
         assert_eq!(mgr.main_state.wkv[0][0], 0.0);
+    }
+
+    #[test]
+    fn test_normalize_2d_gguf_dims_and_prompt_injection() {
+        assert_eq!(normalize_2d_gguf_dims(&[768, 6000]), Some((768, 6000)));
+        assert_eq!(normalize_2d_gguf_dims(&[768, 6000, 1, 1]), Some((768, 6000)));
+        assert_eq!(normalize_2d_gguf_dims(&[768, 64, 1]), Some((768, 64)));
+        assert_eq!(normalize_2d_gguf_dims(&[768, 1, 1, 6]), None);
+        assert_eq!(normalize_2d_gguf_dims(&[768]), None);
+
+        let tok = NagamochiTokenizer::byte_fallback_for_tests();
+        let pairs = vec![("ピカチュウ".to_string(), "ピカチュウ".to_string())];
+        let ids = tok.build_prompt_with_injections(&pairs, None, "きのう", "", "ピカチュウト");
+        let dec = tok.decode(&ids);
+        assert!(dec.starts_with("\u{EE00}ピカチュウ\u{EE01}ピカチュウ\u{EE02}きのう\u{EE00}ピカチュウト\u{EE01}"));
     }
 }

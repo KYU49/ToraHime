@@ -75,14 +75,24 @@ fn load_gguf_vec(gguf: &GgufFile, name: &str) -> Result<Vec<f32>, NagamochiError
     Ok(gguf.read_f32_vec(name)?.1)
 }
 
+/// Normalizes GGML tensor dimensions for 2D matrices, stripping trailing singleton axes
+/// (e.g. `[768, 6000, 1, 1]` emitted by `gguf.GGUFWriter` for `torahime-engine` models).
+pub fn normalize_2d_gguf_dims(dims: &[usize]) -> Option<(usize, usize)> {
+    if dims.len() < 2 {
+        return None;
+    }
+    if dims.len() > 2 && !dims[2..].iter().all(|&d| d == 1) {
+        return None;
+    }
+    Some((dims[0], dims[1]))
+}
+
 fn load_gguf_pw(gguf: &GgufFile, name: &str, repack_q8: bool) -> Result<PackedWeight, NagamochiError> {
     let (meta, bytes) = gguf.tensor_bytes(name)?;
-    // GGML dims = [cols, rows] (ne[0] contiguous inner dimension).
-    if meta.dims.len() != 2 {
+    // GGML dims = [cols, rows, ...] (ne[0] contiguous inner dimension).
+    let Some((cols, rows)) = normalize_2d_gguf_dims(&meta.dims) else {
         return Err(NagamochiError::Format(format!("GGUF {name}: expected 2D tensor, got {:?}", meta.dims)));
-    }
-    let cols = meta.dims[0];
-    let rows = meta.dims[1];
+    };
     let pw = PackedWeight::from_gguf_bytes(rows, cols, meta.ggml_type, bytes)?;
     if repack_q8 {
         Ok(pw.to_q8()?)

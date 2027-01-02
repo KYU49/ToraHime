@@ -1,22 +1,161 @@
 use crate::lattice::kata_to_hira;
 
-/// Returns prioritized symbol/bracket candidates for a Japanese reading or single-char bracket input.
+/// Returns true if `c` is an opening or closing bracket character that should always form its own
+/// segment boundary (so e.g. `（こんにちは）` splits into `（ | こんにちは | ）` and `（）` into `（ | ）`).
+pub fn is_bracket_char(c: char) -> bool {
+    matches!(
+        c,
+        '（' | '）'
+            | '('
+            | ')'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | '【'
+            | '】'
+            | '〈'
+            | '〉'
+            | '《'
+            | '》'
+            | '〔'
+            | '〕'
+            | '［'
+            | '］'
+            | '['
+            | ']'
+            | '｛'
+            | '｝'
+            | '{'
+            | '}'
+            | '＜'
+            | '＞'
+            | '<'
+            | '>'
+            | '〖'
+            | '〗'
+            | '〚'
+            | '〛'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+    )
+}
+
+/// Converts full-width ASCII (`U+FF01..=U+FF5E`), `〜`/`～`, `−`, and `　` to half-width.
+/// Strictly leaves the prolonged sound mark `ー` (`U+30FC`) untouched.
+pub fn to_halfwidth_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == 'ー' {
+            out.push(c);
+            continue;
+        }
+        let code = c as u32;
+        if (0xFF01..=0xFF5E).contains(&code) {
+            if let Some(hw) = char::from_u32(code - 0xFEE0) {
+                out.push(hw);
+                continue;
+            }
+        }
+        match c {
+            '〜' | '～' => out.push('~'),
+            '−' => out.push('-'),
+            '　' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Converts half-width ASCII (`U+0021..=U+007E`) and `' '` to full-width.
+/// Strictly leaves the prolonged sound mark `ー` (`U+30FC`) untouched.
+pub fn to_fullwidth_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for c in s.chars() {
+        if c == 'ー' {
+            out.push(c);
+            continue;
+        }
+        let code = c as u32;
+        if (0x0021..=0x007E).contains(&code) {
+            if let Some(fw) = char::from_u32(code + 0xFEE0) {
+                out.push(fw);
+                continue;
+            }
+        }
+        match c {
+            ' ' => out.push('　'),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+const PAIRED_BRACKET_CANDIDATES: &[&str] = &[
+    "（）", "()", "「」", "『』", "【】", "［］", "[]", "｛｝", "{}", "〈〉", "《》", "〔〕",
+    "＜＞", "<>",
+];
+
+const OPEN_BRACKET_CANDIDATES: &[&str] = &[
+    "（", "(", "「", "『", "【", "〈", "《", "〔", "［", "[", "｛", "{", "＜", "<", "〖", "〚",
+    "“", "‘", "（）", "()", "「」", "『』", "【】",
+];
+
+const CLOSE_BRACKET_CANDIDATES: &[&str] = &[
+    "）", ")", "」", "』", "】", "〉", "》", "〕", "］", "]", "｝", "}", "＞", ">", "〗", "〛",
+    "”", "’",
+];
+
+/// Returns prioritized symbol/bracket candidates for a Japanese reading or single/paired bracket input.
 pub fn lookup_symbol_candidates(reading: &str) -> &'static [&'static str] {
     let exact = match reading {
-        // Single-char bracket conversion (paired with `や` left/right flick).
-        "（" | "(" => &[
-            "（", "(", "「", "『", "【", "〈", "《", "〔", "［", "[", "｛", "{", "＜", "<",
-            "（）", "()", "「」", "『』", "【】",
-        ][..],
-        "）" | ")" => &[
-            "）", ")", "」", "』", "】", "〉", "》", "〕", "］", "]", "｝", "}", "＞", ">",
-        ][..],
-        "「" => &[
-            "「", "『", "（", "(", "【", "〈", "《", "〔", "[", "{", "「」", "『』",
-        ][..],
-        "」" => &[
-            "」", "』", "）", ")", "】", "〉", "》", "〕", "]", "}",
-        ][..],
+        // Paired bracket conversion (including half-width <-> full-width).
+        "（）" | "()" | "「」" | "『』" | "【】" | "［］" | "[]" | "｛｝" | "{}" | "〈〉"
+        | "《》" | "〔〕" | "＜＞" | "<>" => PAIRED_BRACKET_CANDIDATES,
+        // Single-char opening brackets.
+        "（" | "(" | "「" | "『" | "【" | "〈" | "《" | "〔" | "［" | "[" | "｛" | "{" | "＜"
+        | "<" | "〖" | "〚" | "“" | "‘" => match reading {
+            "（" | "(" => &[
+                "（", "(", "「", "『", "【", "〈", "《", "〔", "［", "[", "｛", "{", "＜", "<",
+                "（）", "()", "「」", "『』", "【】",
+            ][..],
+            "「" => &[
+                "「", "『", "（", "(", "【", "〈", "《", "〔", "［", "[", "｛", "{", "＜", "<",
+                "「」", "『』",
+            ][..],
+            "[" | "［" => &[
+                "[", "［", "【", "「", "『", "〔", "（", "(", "｛", "{", "＜", "<",
+            ][..],
+            "{" | "｛" => &[
+                "{", "｛", "（", "(", "「", "【", "［", "[", "＜", "<",
+            ][..],
+            "<" | "＜" => &[
+                "<", "＜", "〈", "《", "（", "(", "「", "『", "【",
+            ][..],
+            _ => OPEN_BRACKET_CANDIDATES,
+        },
+        // Single-char closing brackets.
+        "）" | ")" | "」" | "』" | "】" | "〉" | "》" | "〕" | "］" | "]" | "｝" | "}" | "＞"
+        | ">" | "〗" | "〛" => match reading {
+            "）" | ")" => &[
+                "）", ")", "」", "』", "】", "〉", "》", "〕", "］", "]", "｝", "}", "＞", ">",
+            ][..],
+            "」" => &[
+                "」", "』", "）", ")", "】", "〉", "》", "〕", "］", "]", "｝", "}", "＞", ">",
+            ][..],
+            "]" | "］" => &[
+                "]", "］", "】", "」", "』", "〕", "）", ")", "｝", "}", "＞", ">",
+            ][..],
+            "}" | "｝" => &[
+                "}", "｝", "）", ")", "」", "】", "］", "]", "＞", ">",
+            ][..],
+            ">" | "＞" => &[
+                ">", "＞", "〉", "》", "）", ")", "」", "』", "】",
+            ][..],
+            _ => CLOSE_BRACKET_CANDIDATES,
+        },
         // Half-width <-> Full-width symbol toggles
         "!" | "！" => &["!", "！", "‼", "⁉"][..],
         "?" | "？" => &["?", "？", "⁈", "⁉"][..],
@@ -25,18 +164,24 @@ pub fn lookup_symbol_candidates(reading: &str) -> &'static [&'static str] {
         ":" | "：" => &[":", "："][..],
         ";" | "；" => &[";", "；"][..],
         "/" | "／" => &["/", "／", "＼"][..],
+        "\\" | "＼" => &["\\", "＼", "/", "／"][..],
         "-" | "ー" | "−" | "－" => &["-", "ー", "−", "－", "〜"][..],
         "~" | "〜" | "～" => &["~", "〜", "～"][..],
         "@" | "＠" => &["@", "＠"][..],
         "#" | "＃" => &["#", "＃"][..],
+        "$" | "＄" => &["$", "＄"][..],
+        "¥" | "￥" => &["¥", "￥"][..],
         "%" | "％" => &["%", "％"][..],
         "&" | "＆" => &["&", "＆"][..],
+        "*" | "＊" => &["*", "＊", "×"][..],
         "+" | "＋" => &["+", "＋", "±"][..],
         "=" | "＝" => &["=", "＝", "≠", "≒"][..],
-        "[" | "［" => &["[", "［", "【", "「", "『", "〔", "（", "("][..],
-        "]" | "］" => &["]", "］", "】", "」", "』", "〕", "）", ")"][..],
-        "{" | "｛" => &["{", "｛", "（", "(", "「", "【"][..],
-        "}" | "｝" => &["}", "｝", "）", ")", "」", "】"][..],
+        "^" | "＾" => &["^", "＾"][..],
+        "_" | "＿" => &["_", "＿"][..],
+        "|" | "｜" => &["|", "｜"][..],
+        "\"" | "”" | "＂" => &["\"", "＂", "”", "“"][..],
+        "'" | "’" | "＇" => &["'", "＇", "’", "‘"][..],
+        "`" | "｀" => &["`", "｀"][..],
         _ => &[],
     };
     if !exact.is_empty() {
@@ -48,7 +193,7 @@ pub fn lookup_symbol_candidates(reading: &str) -> &'static [&'static str] {
         // Brackets
         "かっこ" => &[
             "（）", "()", "「」", "『』", "【】", "〈〉", "《》", "〔〕", "［］", "[]",
-            "｛｝", "{}", "（", "）", "「", "」", "『", "』", "【", "】",
+            "｛｝", "{}", "＜＞", "<>", "（", "）", "(", ")", "「", "」", "『", "』", "【", "】",
         ],
         "かぎかっこ" => &["「」", "『』", "「", "」", "『", "』"],
         "まるかっこ" => &["（）", "()", "（", "）", "(", ")"],
@@ -58,10 +203,10 @@ pub fn lookup_symbol_candidates(reading: &str) -> &'static [&'static str] {
         "やまかっこ" => &["〈〉", "《》", "＜＞", "<>"],
         "にじゅうかっこ" | "にじゅうかぎかっこ" => &["『』", "《》", "〚〛", "『", "』"],
         "はじまりかっこ" | "ひだりかっこ" => &[
-            "（", "(", "「", "『", "【", "〈", "《", "〔", "［", "[", "｛", "{",
+            "（", "(", "「", "『", "【", "〈", "《", "〔", "［", "[", "｛", "{", "＜", "<",
         ],
         "おわりかっこ" | "みぎかっこ" | "とじかっこ" => &[
-            "）", ")", "」", "』", "】", "〉", "》", "〕", "］", "]", "｝", "}",
+            "）", ")", "」", "』", "】", "〉", "》", "〕", "］", "]", "｝", "}", "＞", ">",
         ],
         // Arrows & directions
         "やじるし" => &["→", "←", "↑", "↓", "↔", "↕", "⇒", "⇐", "⇔", "↗", "↘", "↙", "↖"],
@@ -136,15 +281,29 @@ pub fn is_bracket_reading(reading: &str) -> bool {
     )
 }
 
-/// Returns true when the input is a single bracket or toggleable half/full-width symbol character.
+/// Returns true when the input is a single bracket, paired bracket, or toggleable half/full-width symbol.
 pub fn is_single_symbol_char(reading: &str) -> bool {
+    if reading.chars().count() == 1 {
+        let ch = reading.chars().next().unwrap();
+        if is_bracket_char(ch) {
+            return true;
+        }
+    }
     matches!(
         reading,
-        "（" | "("
-            | "）"
-            | ")"
-            | "「"
-            | "」"
+        "（）" | "()"
+            | "「」"
+            | "『』"
+            | "【】"
+            | "［］"
+            | "[]"
+            | "｛｝"
+            | "{}"
+            | "〈〉"
+            | "《》"
+            | "〔〕"
+            | "＜＞"
+            | "<>"
             | "!"
             | "！"
             | "?"
@@ -161,6 +320,8 @@ pub fn is_single_symbol_char(reading: &str) -> bool {
             | "；"
             | "/"
             | "／"
+            | "\\"
+            | "＼"
             | "-"
             | "ー"
             | "−"
@@ -172,22 +333,34 @@ pub fn is_single_symbol_char(reading: &str) -> bool {
             | "＠"
             | "#"
             | "＃"
+            | "$"
+            | "＄"
+            | "¥"
+            | "￥"
             | "%"
             | "％"
             | "&"
             | "＆"
+            | "*"
+            | "＊"
             | "+"
             | "＋"
             | "="
             | "＝"
-            | "["
-            | "［"
-            | "]"
-            | "］"
-            | "{"
-            | "｛"
-            | "}"
-            | "｝"
+            | "^"
+            | "＾"
+            | "_"
+            | "＿"
+            | "|"
+            | "｜"
+            | "\""
+            | "”"
+            | "＂"
+            | "'"
+            | "’"
+            | "＇"
+            | "`"
+            | "｀"
     )
 }
 

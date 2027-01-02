@@ -8,8 +8,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -19,11 +17,11 @@ import androidx.core.content.ContextCompat
 import icu.ejapon.torahime.R
 
 /**
- * Hierarchical Symbol, Number, Kaomoji, and Emoji picker with MRU frequent bar at top
- * and top-right `半` / `全` badges on ambiguous half/full-width characters.
+ * Hierarchical Symbol, Number, Kaomoji, and Emoji picker with MRU frequent bar at top.
+ * Width (`半` / `全`) badges are intentionally shown only on conversion candidates, not here.
  */
 class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
-    var onInsertText: ((String) -> Unit)? = null
+    var onInsertText: ((catId: String, text: String) -> Unit)? = null
     var onBackspace: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
     var frequentStore: FrequentSymbolStore? = null
@@ -153,7 +151,7 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
 
     private fun handlePick(catId: String, item: String) {
         frequentStore?.recordUse(catId, item, isIncognitoProvider())
-        onInsertText?.invoke(item)
+        onInsertText?.invoke(catId, item)
         refreshFrequentBar(SymbolCatalog.categories[currentTopIdx])
     }
 
@@ -207,7 +205,7 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
             else -> dp(40)
         }
         for (item in subCat.items) {
-            val cell = buildItemView(topCat.id, item, subCat.textSizeSp, normalFg, keyBg, cellH)
+            val cell = buildItemView(topCat.id, item, subCat.textSizeSp, normalFg, keyBg)
             val lp = GridLayout.LayoutParams().apply {
                 width = 0
                 height = cellH
@@ -235,7 +233,7 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
             else -> 15.5f
         }
         for (item in freq) {
-            val chip = buildItemView(topCat.id, item, tSize, fg, bg, dp(28), minWrap = true)
+            val chip = buildItemView(topCat.id, item, tSize, fg, bg, minWrap = true)
             frequentItemsRow.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(28)).apply {
                 marginEnd = dp(4)
             })
@@ -248,11 +246,9 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
         textSizeSp: Float,
         fg: Int,
         bg: Int,
-        heightPx: Int,
         minWrap: Boolean = false
     ): View {
-        val badge = WidthBadgeClassifier.classify(item)
-        val tv = TextView(context).apply {
+        return TextView(context).apply {
             text = item
             textSize = textSizeSp
             gravity = Gravity.CENTER
@@ -260,42 +256,13 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
             setTextColor(fg)
             background = RoundedPillDrawable(bg, dp(7).toFloat())
             if (minWrap) {
-                setPadding(dp(8), 0, if (badge != null) dp(12) else dp(8), 0)
+                setPadding(dp(8), 0, dp(8), 0)
                 minimumWidth = dp(32)
             } else {
                 setPadding(dp(2), 0, dp(2), 0)
             }
             setOnClickListener { handlePick(catId, item) }
         }
-        if (badge == null) return tv
-
-        val frame = FrameLayout(context)
-        frame.addView(tv, FrameLayout.LayoutParams(
-            if (minWrap) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT,
-            heightPx
-        ))
-        val badgeBgColor = if (badge == "半") 0xFFD2E3FC.toInt() else 0xFFFEEFC3.toInt()
-        val badgeFgColor = if (badge == "半") 0xFF174EA6.toInt() else 0xFFB06000.toInt()
-        val badgeTv = TextView(context).apply {
-            text = badge
-            textSize = 7.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(badgeFgColor)
-            background = RoundedPillDrawable(badgeBgColor, dp(3).toFloat())
-            setPadding(dp(2), 0, dp(2), 0)
-        }
-        frame.addView(
-            badgeTv,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            ).apply {
-                topMargin = dp(1)
-                marginEnd = dp(1)
-            }
-        )
-        return frame
     }
 
     private fun makeTab(label: String, onClick: () -> Unit): TextView = TextView(context).apply {

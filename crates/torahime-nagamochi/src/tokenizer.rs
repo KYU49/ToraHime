@@ -206,16 +206,26 @@ impl NagamochiTokenizer {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// Builds prompt token IDs following Nagamochi-v1 Stage 2 format:
-    /// `[\uEE04 ref] [\uEE02 left_ctx (<=40 chars)] [\uEE07 right_ctx (<=40 chars)] \uEE00 KATA \uEE01`
-    pub fn build_prompt(
+    /// Builds prompt token IDs with optional on-demand dictionary prefix injections
+    /// (up to 4 `(kata_reading, surface)` pairs formatted as `\uEE00{kata}\uEE01{surface}`):
+    /// `[\uEE00 k \uEE01 s]* [\uEE04 ref] [\uEE02 left_ctx (<=40 chars)] [\uEE07 right_ctx (<=40 chars)] \uEE00 KATA \uEE01`
+    pub fn build_prompt_with_injections(
         &self,
+        dict_pairs: &[(String, String)],
         reference_text: Option<&str>,
         left_context: &str,
         right_context: &str,
         katakana_reading: &str,
     ) -> Vec<u32> {
         let mut s = String::new();
+        for (rk, surf) in dict_pairs.iter().take(4) {
+            if !rk.is_empty() && !surf.is_empty() {
+                s.push(MARK_READING_START);
+                s.push_str(rk);
+                s.push(MARK_OUTPUT_START);
+                s.push_str(surf);
+            }
+        }
         if let Some(ref_t) = reference_text {
             if !ref_t.is_empty() {
                 s.push(MARK_REF_TEXT);
@@ -242,6 +252,18 @@ impl NagamochiTokenizer {
         s.push_str(katakana_reading);
         s.push(MARK_OUTPUT_START);
         self.encode(&s)
+    }
+
+    /// Builds prompt token IDs following Nagamochi-v1 Stage 2 format:
+    /// `[\uEE04 ref] [\uEE02 left_ctx (<=40 chars)] [\uEE07 right_ctx (<=40 chars)] \uEE00 KATA \uEE01`
+    pub fn build_prompt(
+        &self,
+        reference_text: Option<&str>,
+        left_context: &str,
+        right_context: &str,
+        katakana_reading: &str,
+    ) -> Vec<u32> {
+        self.build_prompt_with_injections(&[], reference_text, left_context, right_context, katakana_reading)
     }
 
     /// Encodes a committed history entry (with trailing EOS token 3).

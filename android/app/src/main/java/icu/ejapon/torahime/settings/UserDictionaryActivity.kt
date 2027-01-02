@@ -30,15 +30,6 @@ import icu.ejapon.torahime.nativebridge.ToraHimeNative
  */
 class UserDictionaryActivity : AppCompatActivity() {
 
-    private data class DictRow(
-        var reading: String,
-        var surface: String,
-        var pos: String,
-        var comment: String
-    ) {
-        val isSuppression: Boolean get() = pos == "抑制単語"
-    }
-
     private val posOptions = listOf(
         "名詞", "固有名詞", "人名", "地名", "組織", "感動詞", "顔文字", "短縮よみ", "抑制単語"
     )
@@ -46,7 +37,7 @@ class UserDictionaryActivity : AppCompatActivity() {
     private lateinit var prefs: PrefsStore
     private lateinit var listHost: LinearLayout
     private lateinit var countLabel: TextView
-    private val entries = ArrayList<DictRow>()
+    private val entries = ArrayList<UserDictionaryCodec.UserDictRow>()
     private var query: String = ""
 
     private val importLauncher = registerForActivityResult(
@@ -54,10 +45,11 @@ class UserDictionaryActivity : AppCompatActivity() {
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         runCatching {
-            contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        }.onSuccess { text ->
-            if (!text.isNullOrEmpty()) {
-                promptImportMode(text)
+            contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.onSuccess { bytes ->
+            if (bytes != null && bytes.isNotEmpty()) {
+                val parsed = UserDictionaryCodec.parseImportBytes(bytes)
+                promptImportMode(parsed)
             } else {
                 toast("ファイルが空でした")
             }
@@ -71,7 +63,7 @@ class UserDictionaryActivity : AppCompatActivity() {
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         runCatching {
-            val tsv = serializeTsv()
+            val tsv = UserDictionaryCodec.serializeMozcTsv(entries)
             contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(tsv) }
         }.onSuccess {
             toast("TSVを書き出しました")
@@ -88,7 +80,7 @@ class UserDictionaryActivity : AppCompatActivity() {
             if (ToraHimeNative.isLoaded()) ToraHimeNative.getUserDictTsv() else ""
         }
         entries.clear()
-        entries.addAll(parseTsv(initialTsv))
+        entries.addAll(UserDictionaryCodec.parseDictionaryText(initialTsv))
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -116,7 +108,7 @@ class UserDictionaryActivity : AppCompatActivity() {
         root.addView(header)
 
         root.addView(TextView(this).apply {
-            text = "Mozcのタブ区切りTSV（読み・単語・品詞・コメント）に対応。品詞を「抑制単語」にすると誤変換候補を非表示にできます（読みを「*」にすると全読みで抑制）。"
+            text = "Mozc TSV・Gboard辞書（ZIP含む）・SKK形式に対応。品詞を「抑制単語」にすると誤変換候補を非表示にできます（読みを「*」にすると全読みで抑制）。"
             textSize = 12f
             setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_sub))
             setPadding(dp(4), dp(2), dp(4), dp(10))
@@ -184,34 +176,7 @@ class UserDictionaryActivity : AppCompatActivity() {
         renderList()
     }
 
-    private fun parseTsv(tsv: String): List<DictRow> {
-        val out = ArrayList<DictRow>()
-        for (rawLine in tsv.lineSequence()) {
-            val line = rawLine.trimEnd('\r')
-            if (line.isBlank() || line.trimStart().startsWith("#")) continue
-            val cols = line.split('\t')
-            if (cols.size < 2) continue
-            val reading = cols[0].trim()
-            val surface = cols[1].trim()
-            if (reading.isEmpty() || surface.isEmpty()) continue
-            val pos = cols.getOrNull(2)?.trim().orEmpty().ifEmpty { "名詞" }
-            val comment = cols.getOrNull(3)?.trim().orEmpty()
-            out.add(DictRow(reading, surface, pos, comment))
-        }
-        return out
-    }
-
-    private fun serializeTsv(): String {
-        val sb = StringBuilder()
-        for (e in entries) {
-            sb.append(e.reading).append('\t').append(e.surface).append('\t').append(e.pos)
-            if (e.comment.isNotEmpty()) {
-                sb.append('\t').append(e.comment)
-            }
-            sb.append('\n')
-        }
-        return sb.toString()
-    }
+    private fun serializeTsv(): String = UserDictionaryCodec.serializeMozcTsv(entries)
 
     private fun persistAndSync() {
         val tsv = serializeTsv()
@@ -240,7 +205,7 @@ class UserDictionaryActivity : AppCompatActivity() {
 
         if (filtered.isEmpty()) {
             listHost.addView(TextView(this).apply {
-                text = if (entries.isEmpty()) "まだ単語が登録されていません。「+ 単語を追加」やMozc TSVのインポートから追加できます。" else "条件に一致する単語がありません。"
+                text = if (entries.isEmpty()) "まだ単語が登録されていません。「+ 単語を追加」やTSV/ZIP/SKKインポートから追加できます。" else "条件に一致する単語がありません。"
                 textSize = 13f
                 setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_sub))
                 setPadding(dp(8), dp(20), dp(8), dp(20))
@@ -256,39 +221,39 @@ class UserDictionaryActivity : AppCompatActivity() {
                     ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_bg),
                     dp(12).toFloat()
                 )
-                setPadding(dp(12), dp(10), dp(8), dp(10))
+                setPadding(dp(10), dp(10), dp(6), dp(10))
                 setOnClickListener { openEntryDialog(idx) }
             }
-            val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            val topLine = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            topLine.addView(TextView(this).apply {
-                text = "${row.reading}  →  ${row.surface}"
-                textSize = 14.5f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_fg))
-            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             val badgeBg = if (row.isSuppression) 0xFFFCE8E6.toInt() else ContextCompat.getColor(this, R.color.th_key_accent_bg)
             val badgeFg = if (row.isSuppression) 0xFFC5221F.toInt() else ContextCompat.getColor(this, R.color.th_key_accent_fg)
-            topLine.addView(TextView(this).apply {
-                text = row.pos
+            card.addView(TextView(this).apply {
+                text = UserDictionaryCodec.abbreviatePos(row.pos)
                 textSize = 10.5f
                 typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                minWidth = dp(40)
                 setTextColor(badgeFg)
                 background = EdgeToEdgeHelper.roundedCard(badgeBg, dp(8).toFloat())
-                setPadding(dp(7), dp(2), dp(7), dp(2))
+                setPadding(dp(6), dp(3), dp(6), dp(3))
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(10) })
+
+            val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(TextView(this).apply {
+                text = row.surface
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_fg))
             })
-            textCol.addView(topLine)
-            if (row.comment.isNotEmpty()) {
-                textCol.addView(TextView(this).apply {
-                    text = row.comment
-                    textSize = 11.5f
-                    setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_sub))
-                    setPadding(0, dp(2), 0, 0)
-                })
-            }
+            val subText = if (row.comment.isNotEmpty()) "${row.reading} ・ ${row.comment}" else row.reading
+            textCol.addView(TextView(this).apply {
+                text = subText
+                textSize = 11.5f
+                setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_sub))
+                setPadding(0, dp(2), 0, 0)
+            })
             card.addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             card.addView(Button(this).apply {
                 text = "削除"
@@ -359,9 +324,9 @@ class UserDictionaryActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 if (editIndex != null && editIndex in entries.indices) {
-                    entries[editIndex] = DictRow(r, s, p, c)
+                    entries[editIndex] = UserDictionaryCodec.UserDictRow(r, s, p, c)
                 } else {
-                    entries.add(0, DictRow(r, s, p, c))
+                    entries.add(0, UserDictionaryCodec.UserDictRow(r, s, p, c))
                 }
                 persistAndSync()
                 toast("保存しました")
@@ -371,12 +336,14 @@ class UserDictionaryActivity : AppCompatActivity() {
     }
 
     private fun openImportChooser() {
-        val items = arrayOf("TSVファイルを選択", "TSVテキストを貼り付け")
+        val items = arrayOf("ファイルを選択（TSV / TXT / ZIP / SKK）", "辞書テキストを貼り付け")
         AlertDialog.Builder(this)
-            .setTitle("TSVインポート")
+            .setTitle("辞書インポート")
             .setItems(items) { _, which ->
                 if (which == 0) {
-                    importLauncher.launch(arrayOf("text/*", "*/*"))
+                    importLauncher.launch(
+                        arrayOf("text/*", "application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")
+                    )
                 } else {
                     val edit = EditText(this).apply {
                         hint = "読み\t単語\t品詞\tコメント"
@@ -384,11 +351,11 @@ class UserDictionaryActivity : AppCompatActivity() {
                         textSize = 12f
                     }
                     AlertDialog.Builder(this)
-                        .setTitle("Mozc TSVを貼り付け")
+                        .setTitle("辞書テキストを貼り付け")
                         .setView(edit)
                         .setPositiveButton("次へ") { _, _ ->
                             val raw = edit.text.toString()
-                            if (raw.isNotBlank()) promptImportMode(raw)
+                            if (raw.isNotBlank()) promptImportMode(UserDictionaryCodec.parseDictionaryText(raw))
                         }
                         .setNegativeButton("キャンセル", null)
                         .show()
@@ -397,19 +364,21 @@ class UserDictionaryActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun promptImportMode(tsvText: String) {
-        val parsed = parseTsv(tsvText)
+    private fun promptImportMode(parsed: List<UserDictionaryCodec.UserDictRow>) {
         if (parsed.isEmpty()) {
             toast("有効な行が見つかりませんでした")
             return
         }
         AlertDialog.Builder(this)
             .setTitle("${parsed.size} 件を読み込みます")
-            .setMessage("既存の登録に追加（マージ）しますか？それともすべて置き換えますか？")
+            .setMessage("既存の登録に追加（重複除外マージ）しますか？それともすべて置き換えますか？")
             .setPositiveButton("追加（マージ）") { _, _ ->
-                entries.addAll(parsed)
+                val merged = UserDictionaryCodec.mergeDeduplicated(entries, parsed)
+                val added = merged.size - entries.size
+                entries.clear()
+                entries.addAll(merged)
                 persistAndSync()
-                toast("${parsed.size} 件を追加しました")
+                toast("${added} 件を追加しました（重複スキップ ${parsed.size - added} 件）")
             }
             .setNeutralButton("置き換え") { _, _ ->
                 entries.clear()

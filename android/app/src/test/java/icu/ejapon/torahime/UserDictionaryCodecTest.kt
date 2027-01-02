@@ -1,0 +1,86 @@
+package icu.ejapon.torahime
+
+import icu.ejapon.torahime.settings.UserDictionaryCodec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class UserDictionaryCodecTest {
+
+    @Test
+    fun abbreviatesCommonPosTags() {
+        assertEquals("名", UserDictionaryCodec.abbreviatePos("名詞"))
+        assertEquals("固有", UserDictionaryCodec.abbreviatePos("固有名詞"))
+        assertEquals("抑制", UserDictionaryCodec.abbreviatePos("抑制単語"))
+        assertEquals("短縮", UserDictionaryCodec.abbreviatePos("短縮よみ"))
+        assertEquals("助数", UserDictionaryCodec.abbreviatePos("助数詞"))
+        assertEquals("顔", UserDictionaryCodec.abbreviatePos("顔文字"))
+        assertEquals("動", UserDictionaryCodec.abbreviatePos("動詞一段"))
+        assertEquals("形", UserDictionaryCodec.abbreviatePos("形容詞"))
+        assertEquals("英", UserDictionaryCodec.abbreviatePos("アルファベット"))
+        assertEquals("名", UserDictionaryCodec.abbreviatePos(""))
+    }
+
+    @Test
+    fun parsesGboardV2ZipSkippingMacosxArtifacts() {
+        val dictText = "\uFEFF# Gboard Dictionary version:2\n" +
+            "なぎ\t凪\tja-JP\t抑制単語\n" +
+            "めあど\ttest@example.com\tja-JP\t短縮よみ\n" +
+            "かげつれい\tヶ月齢\tja-JP\t助数詞\n"
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(ZipEntry("__MACOSX/._dictionary.txt"))
+            zos.write("ignored\tignored\tja-JP\t名詞\n".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("dictionary.txt"))
+            zos.write(dictText.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val rows = UserDictionaryCodec.parseImportBytes(baos.toByteArray())
+        assertEquals(3, rows.size)
+        assertEquals("なぎ", rows[0].reading)
+        assertEquals("凪", rows[0].surface)
+        assertEquals("抑制単語", rows[0].pos)
+        assertTrue(rows[0].isSuppression)
+        assertEquals("短縮よみ", rows[1].pos)
+        assertEquals("助数詞", rows[2].pos)
+    }
+
+    @Test
+    fun parsesMozcTsvSkkShiftJisEucJpAndDeduplicatesOnMerge() {
+        val mozc = "ぴかちゅう\tピカチュウ\t固有名詞\tポケモン\n"
+        val mozcRows = UserDictionaryCodec.parseImportBytes(mozc.toByteArray(Charsets.UTF_8))
+        assertEquals(1, mozcRows.size)
+        assertEquals("固有名詞", mozcRows[0].pos)
+        assertEquals("ポケモン", mozcRows[0].comment)
+
+        // SKK with trailing space + annotation
+        val skk = ";; okuri-ari entries.\n" +
+            "ぴかちゅう /ピカチュウ;電気ねずみ/Pikachu/   \n"
+        val skkRows = UserDictionaryCodec.parseImportBytes(skk.toByteArray(Charset.forName("EUC-JP")))
+        assertEquals(2, skkRows.size)
+        assertEquals("ピカチュウ", skkRows[0].surface)
+        assertEquals("電気ねずみ", skkRows[0].comment)
+        assertEquals("Pikachu", skkRows[1].surface)
+
+        // Shift_JIS TSV
+        val sjisBytes = "みーむ\tミーム\t名詞\n".toByteArray(Charset.forName("windows-31j"))
+        val sjisRows = UserDictionaryCodec.parseImportBytes(sjisBytes)
+        assertEquals(1, sjisRows.size)
+        assertEquals("ミーム", sjisRows[0].surface)
+
+        // Merge deduplicates by (reading, surface), preserving existing row metadata.
+        val merged = UserDictionaryCodec.mergeDeduplicated(mozcRows, skkRows + sjisRows)
+        assertEquals(3, merged.size)
+        assertEquals("固有名詞", merged[0].pos)
+        assertEquals("Pikachu", merged[1].surface)
+        assertEquals("ミーム", merged[2].surface)
+    }
+}

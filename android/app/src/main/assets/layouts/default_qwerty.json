@@ -216,7 +216,7 @@
     {
       "id": "a",
       "label": "a",
-      "sub_label": null,
+      "sub_label": "@",
       "rect": {
         "x": 0.05,
         "y": 0.25,
@@ -228,13 +228,16 @@
         "type": "romaji",
         "value": "a"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "@"
+      },
       "flick": null
     },
     {
       "id": "s",
       "label": "s",
-      "sub_label": null,
+      "sub_label": "#",
       "rect": {
         "x": 0.15,
         "y": 0.25,
@@ -246,13 +249,16 @@
         "type": "romaji",
         "value": "s"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "#"
+      },
       "flick": null
     },
     {
       "id": "d",
       "label": "d",
-      "sub_label": null,
+      "sub_label": "¥",
       "rect": {
         "x": 0.25,
         "y": 0.25,
@@ -264,13 +270,16 @@
         "type": "romaji",
         "value": "d"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "¥"
+      },
       "flick": null
     },
     {
       "id": "f",
       "label": "f",
-      "sub_label": null,
+      "sub_label": "_",
       "rect": {
         "x": 0.35000002,
         "y": 0.25,
@@ -282,13 +291,16 @@
         "type": "romaji",
         "value": "f"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "_"
+      },
       "flick": null
     },
     {
       "id": "g",
       "label": "g",
-      "sub_label": null,
+      "sub_label": "&",
       "rect": {
         "x": 0.45000002,
         "y": 0.25,
@@ -300,13 +312,16 @@
         "type": "romaji",
         "value": "g"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "&"
+      },
       "flick": null
     },
     {
       "id": "h",
       "label": "h",
-      "sub_label": null,
+      "sub_label": "ー",
       "rect": {
         "x": 0.55,
         "y": 0.25,
@@ -318,13 +333,16 @@
         "type": "romaji",
         "value": "h"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "ー"
+      },
       "flick": null
     },
     {
       "id": "j",
       "label": "j",
-      "sub_label": null,
+      "sub_label": "+",
       "rect": {
         "x": 0.65000004,
         "y": 0.25,
@@ -336,13 +354,16 @@
         "type": "romaji",
         "value": "j"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "+"
+      },
       "flick": null
     },
     {
       "id": "k",
       "label": "k",
-      "sub_label": null,
+      "sub_label": "（",
       "rect": {
         "x": 0.75,
         "y": 0.25,
@@ -354,13 +375,16 @@
         "type": "romaji",
         "value": "k"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "（"
+      },
       "flick": null
     },
     {
       "id": "l",
       "label": "l",
-      "sub_label": null,
+      "sub_label": "）",
       "rect": {
         "x": 0.85,
         "y": 0.25,
@@ -372,7 +396,10 @@
         "type": "romaji",
         "value": "l"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "）"
+      },
       "flick": null
     },
     {
@@ -395,7 +422,7 @@
     {
       "id": "z",
       "label": "z",
-      "sub_label": null,
+      "sub_label": "*",
       "rect": {
         "x": 0.15,
         "y": 0.5,
@@ -407,13 +434,16 @@
         "type": "romaji",
         "value": "z"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "*"
+      },
       "flick": null
     },
     {
       "id": "x",
       "label": "x",
-      "sub_label": null,
+      "sub_label": "「",
       "rect": {
         "x": 0.25,
         "y": 0.5,
@@ -425,13 +455,16 @@
         "type": "romaji",
         "value": "x"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "「"
+      },
       "flick": null
     },
     {
       "id": "c",
       "label": "c",
-      "sub_label": null,
+      "sub_label": "」",
       "rect": {
         "x": 0.35000002,
         "y": 0.5,
@@ -443,13 +476,16 @@
         "type": "romaji",
         "value": "c"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "」"
+      },
       "flick": null
     },
     {
       "id": "v",
       "label": "v",
-      "sub_label": null,
+      "sub_label": "：",
       "rect": {
         "x": 0.45000002,
         "y": 0.5,
@@ -461,13 +497,16 @@
         "type": "romaji",
         "value": "v"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "："
+      },
       "flick": null
     },
     {
       "id": "b",
       "label": "b",
-      "sub_label": null,
+      "sub_label": "；",
       "rect": {
         "x": 0.55,
         "y": 0.5,
@@ -479,13 +518,16 @@
         "type": "romaji",
         "value": "b"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "；"
+      },
       "flick": null
     },
     {
       "id": "n",
       "label": "n",
-      "sub_label": null,
+      "sub_label": "！",
       "rect": {
         "x": 0.65,
         "y": 0.5,
@@ -497,13 +539,16 @@
         "type": "romaji",
         "value": "n"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "！"
+      },
       "flick": null
     },
     {
       "id": "m",
       "label": "m",
-      "sub_label": null,
+      "sub_label": "？",
       "rect": {
         "x": 0.75,
         "y": 0.5,
@@ -515,7 +560,10 @@
         "type": "romaji",
         "value": "m"
       },
-      "long_press": null,
+      "long_press": {
+        "type": "text",
+        "value": "？"
+      },
       "flick": null
     },
     {

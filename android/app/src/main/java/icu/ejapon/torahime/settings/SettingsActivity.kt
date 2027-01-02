@@ -75,6 +75,11 @@ class SettingsActivity : AppCompatActivity() {
                         ToraHimeNative.loadLexicon(lite.absolutePath)
                     }
                 }
+                if (status?.optBoolean("torahime_engine_loaded", false) != true) {
+                    modelManager.findTorahimeEngineGguf()?.let { teFile ->
+                        ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, true)
+                    }
+                }
             }
         }
 
@@ -92,7 +97,7 @@ class SettingsActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
         })
-        root.addView(caption("Pure Rust + SIMD 日本語キーボード（Mitsume × Nagamochi）"))
+        root.addView(caption("Pure Rust + SIMD 日本語キーボード（torahime-engine / Mitsume / Nagamochi）"))
 
         // Readiness banner
         statusBanner = TextView(this).apply {
@@ -140,7 +145,7 @@ class SettingsActivity : AppCompatActivity() {
         val (msg, bg, fg) = when {
             !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
             !selected -> Triple("あと2ステップ：「キーボードを切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
-            !modelsReady -> Triple("軽量辞書は内蔵済みです！下のおすすめセット（約95 MB）を入れるとAIハイブリッド変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
+            !modelsReady -> Triple("軽量辞書は内蔵済みです！下のtorahime-engine（約76 MB）を入れると標準AI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
             else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
         }
         statusBanner.text = msg
@@ -182,11 +187,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun addRecommendedModelsCard(parent: LinearLayout) {
-        val card = makeCard("2. AI変換モデル（迷ったらおすすめセット）")
-        card.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。追加で「Mitsume v1 Nano（約19 MB）+ Nagamochi v1 Q5_K_M（約76 MB）」の合計 約95 MB を入れれば、高速ハイブリッド変換・自動文節区切り・文脈学習がすべて使えます。"))
+        val card = makeCard("2. AI変換モデル（迷ったらtorahime-engine）")
+        card.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。まずは標準エンジン「torahime-engine v1.0 Q5_K_M（約76 MB）」を入れれば、文脈理解・自動文節区切り・修正履歴RAGがすべて使えます。Hybrid/Mitsume/Nagamochiモード用のモデルは下の折りたたみにあります。"))
 
         bundleBtn = Button(this).apply {
-            text = "おすすめセットをまとめてダウンロード（約95 MB）"
+            text = "おすすめモデルをダウンロード（約76 MB）"
             setOnClickListener { downloadRecommendedBundle() }
         }
         bundleStatus = TextView(this).apply {
@@ -240,9 +245,9 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
-        // Collapsed advanced model section (XSmall)
+        // Collapsed advanced / alternate model section (Q4 / Mitsume / Nagamochi)
         val advToggle = TextView(this).apply {
-            text = "▶ 上級者向けモデル（XSmall）"
+            text = "▶ 上級者向け・代替モデル（Q4 / Mitsume / Nagamochi）"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
@@ -255,7 +260,11 @@ class SettingsActivity : AppCompatActivity() {
         advToggle.setOnClickListener {
             val open = advancedModelHost.visibility != View.VISIBLE
             advancedModelHost.visibility = if (open) View.VISIBLE else View.GONE
-            advToggle.text = if (open) "▼ 上級者向けモデル（XSmall）" else "▶ 上級者向けモデル（XSmall）"
+            advToggle.text = if (open) {
+                "▼ 上級者向け・代替モデル（Q4 / Mitsume / Nagamochi）"
+            } else {
+                "▶ 上級者向け・代替モデル（Q4 / Mitsume / Nagamochi）"
+            }
         }
         card.addView(advToggle)
         card.addView(advancedModelHost)
@@ -269,14 +278,14 @@ class SettingsActivity : AppCompatActivity() {
         val ready = modelManager.isRecommendedReady()
 
         bundleBtn.text = if (ready) {
-            "おすすめセットを再読み込み"
+            "おすすめモデルを再読み込み"
         } else {
-            "おすすめセットをまとめてダウンロード（約95 MB）"
+            "おすすめモデルをダウンロード（約76 MB）"
         }
         bundleStatus.text = if (ready) {
-            "おすすめセット：準備完了（Nano + 内蔵軽量辞書 + Nagamochi）"
+            "おすすめモデル：準備完了（torahime-engine）"
         } else {
-            "おすすめセット：未完了（軽量辞書はアプリ内蔵済み）"
+            "おすすめモデル：未ダウンロード（軽量辞書はアプリ内蔵済み）"
         }
         if (::legacyDictCleanupBtn.isInitialized) {
             legacyDictCleanupBtn.visibility =
@@ -433,10 +442,13 @@ class SettingsActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             if (!ToraHimeNative.ensureLoaded()) return@launch
             val dir = modelManager.modelDir(spec)
-            val ok = if (spec.isNagamochiGguf) {
-                ToraHimeNative.loadNagamochiGguf("${dir.absolutePath}/model-Q5_K_M.gguf", true)
-            } else {
-                ToraHimeNative.loadMitsume(dir.absolutePath)
+            val ok = when {
+                spec.isTorahimeEngineGguf ->
+                    ToraHimeNative.loadTorahimeEngineGguf("${dir.absolutePath}/${spec.files.first()}", true)
+                spec.isNagamochiGguf ->
+                    ToraHimeNative.loadNagamochiGguf("${dir.absolutePath}/${spec.files.first()}", true)
+                else ->
+                    ToraHimeNative.loadMitsume(dir.absolutePath)
             }
             withContext(Dispatchers.Main) {
                 toast(if (ok) "${spec.title} を読み込みました" else "${spec.title} の読み込みに失敗")
@@ -505,6 +517,48 @@ class SettingsActivity : AppCompatActivity() {
         }
         card.addView(warpedSwitch)
 
+        fun syncGlideCfg() {
+            if (ToraHimeNative.ensureLoaded()) {
+                ToraHimeNative.setGlideConfigJson(prefs.glideConfigJson())
+            }
+        }
+
+        card.addView(Switch(this).apply {
+            text = "グラインド入力時に半角スペースを自動挿入"
+            isChecked = prefs.glideAutoSpace
+            setPadding(0, dp(4), 0, dp(4))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.glideAutoSpace = checked
+                syncGlideCfg()
+            }
+        })
+        card.addView(Switch(this).apply {
+            text = "グラインド入力時に最初の単語を自動大文字化"
+            isChecked = prefs.glideAutoCapitalize
+            setPadding(0, dp(4), 0, dp(4))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.glideAutoCapitalize = checked
+                syncGlideCfg()
+            }
+        })
+        card.addView(Switch(this).apply {
+            text = "グラインド入力時は⌫で単語ごとに削除"
+            isChecked = prefs.glideBackspaceDeleteWord
+            setPadding(0, dp(4), 0, dp(4))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.glideBackspaceDeleteWord = checked
+                syncGlideCfg()
+            }
+        })
+        card.addView(Switch(this).apply {
+            text = "QWERTYの左下「あa」で英日切替（オフで12キーに戻る）"
+            isChecked = prefs.qwertyGlobeSwitchesLang
+            setPadding(0, dp(4), 0, dp(8))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.qwertyGlobeSwitchesLang = checked
+            }
+        })
+
         card.addView(menuRow(
             title = "フリックの空き枠カスタム",
             subtitle = "空いているフリック方向に記号や文字を視覚的に割り当て"
@@ -525,9 +579,15 @@ class SettingsActivity : AppCompatActivity() {
         })
         card.addView(menuRow(
             title = "ユーザー辞書（Mozc形式・抑制単語対応）",
-            subtitle = "単語の登録・TSV入出力・誤変換候補の抑制単語設定"
+            subtitle = "単語の登録・TSV/ZIP/SKK入出力・誤変換候補の抑制単語設定"
         ) {
             startActivity(Intent(this, UserDictionaryActivity::class.java))
+        })
+        card.addView(menuRow(
+            title = "追加辞書（ポケモン・ミーム・固有名詞等）",
+            subtitle = "ダウンロード・ローカル追加・スイッチで有効/無効を切替"
+        ) {
+            startActivity(Intent(this, AddonDictionaryActivity::class.java))
         })
 
         parent.addView(card, cardLayoutParams())

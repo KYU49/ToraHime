@@ -215,17 +215,20 @@ pub fn default_qwerty_layout() -> KeyboardLayoutSpec {
         });
     }
 
-    // Row 1: A..L (9 keys centered with 0.05 margin)
-    let row1 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"];
-    for (i, ch) in row1.iter().enumerate() {
+    // Row 1: A..L (9 keys centered with 0.05 margin) with Japanese keyboard symbols
+    let row1 = [
+        ("a", "@"), ("s", "#"), ("d", "¥"), ("f", "_"), ("g", "&"),
+        ("h", "ー"), ("j", "+"), ("k", "（"), ("l", "）"),
+    ];
+    for (i, (ch, sym)) in row1.iter().enumerate() {
         keys.push(KeySpec {
             id: (*ch).to_string(),
             label: (*ch).to_string(),
-            sub_label: None,
+            sub_label: Some((*sym).to_string()),
             rect: KeyRect::new(0.05 + i as f32 * 0.10, rh, 0.10, rh),
             role: KeyRole::Character,
             tap: r(ch),
-            long_press: None,
+            long_press: t(sym),
             flick: None,
         });
     }
@@ -241,16 +244,19 @@ pub fn default_qwerty_layout() -> KeyboardLayoutSpec {
         long_press: None,
         flick: None,
     });
-    let row2 = ["z", "x", "c", "v", "b", "n", "m"];
-    for (i, ch) in row2.iter().enumerate() {
+    let row2 = [
+        ("z", "*"), ("x", "「"), ("c", "」"), ("v", "："), ("b", "；"),
+        ("n", "！"), ("m", "？"),
+    ];
+    for (i, (ch, sym)) in row2.iter().enumerate() {
         keys.push(KeySpec {
             id: (*ch).to_string(),
             label: (*ch).to_string(),
-            sub_label: None,
+            sub_label: Some((*sym).to_string()),
             rect: KeyRect::new(0.15 + i as f32 * 0.10, rh * 2.0, 0.10, rh),
             role: KeyRole::Character,
             tap: r(ch),
-            long_press: None,
+            long_press: t(sym),
             flick: None,
         });
     }

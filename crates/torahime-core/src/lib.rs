@@ -35,6 +35,7 @@ pub enum CoreError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineMode {
+    TorahimeEngineOnly,
     Hybrid,
     MitsumeOnly,
     NagamochiOnly,
@@ -44,6 +45,9 @@ pub enum EngineMode {
 impl EngineMode {
     pub fn from_str_name(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
+            "torahime_engine_only" | "torahime_engine" | "torahime" | "torahimeonly" => {
+                Some(Self::TorahimeEngineOnly)
+            }
             "hybrid" => Some(Self::Hybrid),
             "mitsume" | "mitsume_only" | "mitsumeonly" => Some(Self::MitsumeOnly),
             "nagamochi" | "nagamochi_only" | "nagamochionly" => Some(Self::NagamochiOnly),
@@ -51,6 +55,43 @@ impl EngineMode {
             _ => None,
         }
     }
+
+    pub fn is_rwkv_direct(self) -> bool {
+        matches!(self, Self::TorahimeEngineOnly | Self::NagamochiOnly)
+    }
+}
+
+/// Configurable Glide (swipe) typing behaviors (all enabled by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlideConfig {
+    #[serde(default = "default_true")]
+    pub auto_space: bool,
+    #[serde(default = "default_true")]
+    pub auto_capitalize_first: bool,
+    #[serde(default = "default_true")]
+    pub backspace_delete_word: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for GlideConfig {
+    fn default() -> Self {
+        Self {
+            auto_space: true,
+            auto_capitalize_first: true,
+            backspace_delete_word: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QwertyInputSource {
+    None,
+    Romaji,
+    EnglishGlide,
+    JapaneseGlide,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,6 +155,9 @@ struct ComposingSnapshot {
     human_boundary_positions: BTreeSet<usize>,
     has_explicit_correction: bool,
     english_suggestion: Option<String>,
+    glide_word_spans: Vec<(usize, usize)>,
+    last_qwerty_source: QwertyInputSource,
+    standalone_i_span: Option<(usize, usize, bool)>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,14 +198,16 @@ pub struct LiveConversionState {
     pub frozen_reading_len: usize,
 }
 
-/// Unified ToraHime IME Engine orchestrating Mitsume, Nagamochi (RWKV-7),
+/// Unified ToraHime IME Engine orchestrating torahime-engine, Mitsume, Nagamochi (RWKV-7),
 /// bidirectional context, `|` boundary editing, in-composing cursor editing,
 /// stable prefix auto-freeze, undo/reconversion, and adaptive layouts/glide.
 pub struct ToraHimeEngine {
     pub mode: EngineMode,
     pub hybrid_cfg: HybridConfig,
+    pub glide_cfg: GlideConfig,
     pub mitsume: MitsumeEngine,
     pub nagamochi: Option<NagamochiEngine>,
+    pub torahime_engine: Option<NagamochiEngine>,
     pub layouts: LayoutManager,
     pub symbol_width: SymbolWidthConfig,
     pub typo_learner: TypoLearner,
@@ -177,6 +223,9 @@ pub struct ToraHimeEngine {
     pub locked_prefix: Vec<LockedSegment>,
     prev_active_segments: Vec<(usize, usize, String)>,
     human_boundary_positions: BTreeSet<usize>,
+    glide_word_spans: Vec<(usize, usize)>,
+    last_qwerty_source: QwertyInputSource,
+    standalone_i_span: Option<(usize, usize, bool)>,
     composing_undo_stack: Vec<ComposingSnapshot>,
     last_commit_snapshot: Option<LastCommitSnapshot>,
     last_deleted_char: Option<(char, Instant)>,
@@ -197,10 +246,12 @@ impl Default for ToraHimeEngine {
 impl ToraHimeEngine {
     pub fn new_fallback() -> Self {
         Self {
-            mode: EngineMode::Hybrid,
+            mode: EngineMode::TorahimeEngineOnly,
             hybrid_cfg: HybridConfig::default(),
+            glide_cfg: GlideConfig::default(),
             mitsume: MitsumeEngine::fallback_only(),
             nagamochi: None,
+            torahime_engine: None,
             layouts: LayoutManager::default(),
             symbol_width: SymbolWidthConfig::default(),
             typo_learner: TypoLearner::default(),
@@ -216,6 +267,9 @@ impl ToraHimeEngine {
             locked_prefix: Vec::new(),
             prev_active_segments: Vec::new(),
             human_boundary_positions: BTreeSet::new(),
+            glide_word_spans: Vec::new(),
+            last_qwerty_source: QwertyInputSource::None,
+            standalone_i_span: None,
             composing_undo_stack: Vec::new(),
             last_commit_snapshot: None,
             last_deleted_char: None,
@@ -225,7 +279,7 @@ impl ToraHimeEngine {
             has_explicit_correction: false,
             english_suggestion: None,
             last_state: LiveConversionState {
-                mode: EngineMode::Hybrid,
+                mode: EngineMode::TorahimeEngineOnly,
                 reading: String::new(),
                 raw_romaji: String::new(),
                 display_text: String::new(),
@@ -244,13 +298,39 @@ impl ToraHimeEngine {
     }
 
     pub fn load_mitsume_bundle(&mut self, dir: &Path, n_threads: Option<usize>) -> Result<(), CoreError> {
-        self.mitsume = MitsumeEngine::load_bundle(dir, n_threads)?;
-        Ok(())
+        let prev_user = std::mem::take(&mut self.mitsume.user_lexicon);
+        let prev_addon = std::mem::take(&mut self.mitsume.addon_lexicon);
+        match MitsumeEngine::load_bundle(dir, n_threads) {
+            Ok(mut m) => {
+                m.user_lexicon = prev_user;
+                m.addon_lexicon = prev_addon;
+                self.mitsume = m;
+                Ok(())
+            }
+            Err(e) => {
+                self.mitsume.user_lexicon = prev_user;
+                self.mitsume.addon_lexicon = prev_addon;
+                Err(CoreError::Mitsume(e))
+            }
+        }
     }
 
     pub fn load_lexicon_file(&mut self, path: &Path) -> Result<(), CoreError> {
         self.mitsume.load_lexicon_file(path)?;
         Ok(())
+    }
+
+    pub fn set_addon_dict_files(&mut self, paths: &[&Path]) -> usize {
+        self.mitsume.addon_lexicon.clear();
+        let mut total = 0usize;
+        for p in paths {
+            if p.exists() {
+                if let Ok(cnt) = self.mitsume.addon_lexicon.load_tsv_file(p) {
+                    total += cnt;
+                }
+            }
+        }
+        total
     }
 
     pub fn load_nagamochi_gguf(
@@ -260,7 +340,22 @@ impl ToraHimeEngine {
         max_snapshots: usize,
         n_threads: Option<usize>,
     ) -> Result<(), CoreError> {
-        self.nagamochi = Some(NagamochiEngine::load_gguf(path, repack_q8, max_snapshots, n_threads)?);
+        let mut eng = NagamochiEngine::load_gguf(path, repack_q8, max_snapshots, n_threads)?;
+        eng.set_incognito(self.incognito);
+        self.nagamochi = Some(eng);
+        Ok(())
+    }
+
+    pub fn load_torahime_engine_gguf(
+        &mut self,
+        path: &Path,
+        repack_q8: bool,
+        max_snapshots: usize,
+        n_threads: Option<usize>,
+    ) -> Result<(), CoreError> {
+        let mut eng = NagamochiEngine::load_gguf(path, repack_q8, max_snapshots, n_threads)?;
+        eng.set_incognito(self.incognito);
+        self.torahime_engine = Some(eng);
         Ok(())
     }
 
@@ -270,7 +365,9 @@ impl ToraHimeEngine {
         max_snapshots: usize,
         n_threads: Option<usize>,
     ) -> Result<(), CoreError> {
-        self.nagamochi = Some(NagamochiEngine::load_safetensors_dir(dir, max_snapshots, n_threads)?);
+        let mut eng = NagamochiEngine::load_safetensors_dir(dir, max_snapshots, n_threads)?;
+        eng.set_incognito(self.incognito);
+        self.nagamochi = Some(eng);
         Ok(())
     }
 
@@ -288,6 +385,10 @@ impl ToraHimeEngine {
 
     pub fn is_nagamochi_loaded(&self) -> bool {
         self.nagamochi.is_some()
+    }
+
+    pub fn is_torahime_engine_loaded(&self) -> bool {
+        self.torahime_engine.is_some()
     }
 
     pub fn update_surrounding_text(&mut self, left: &str, right: &str) {
@@ -349,6 +450,44 @@ impl ToraHimeEngine {
             }
         }
         self.overrides = next_ov;
+
+        let mut next_spans = Vec::with_capacity(self.glide_word_spans.len());
+        for (s, e) in self.glide_word_spans.drain(..) {
+            if delta > 0 {
+                let d = delta as usize;
+                if e <= at {
+                    next_spans.push((s, e));
+                } else if s >= at {
+                    next_spans.push((s + d, e + d));
+                }
+            } else if e <= at {
+                next_spans.push((s, e));
+            } else if s > at {
+                next_spans.push((s - 1, e - 1));
+            } else if e > s + 1 {
+                next_spans.push((s, e - 1));
+            }
+        }
+        self.glide_word_spans = next_spans;
+
+        if let Some((is, ie, is_en)) = self.standalone_i_span {
+            self.standalone_i_span = if delta > 0 {
+                let d = delta as usize;
+                if ie <= at {
+                    Some((is, ie, is_en))
+                } else if is >= at {
+                    Some((is + d, ie + d, is_en))
+                } else {
+                    None
+                }
+            } else if ie <= at {
+                Some((is, ie, is_en))
+            } else if is > at {
+                Some((is - 1, ie - 1, is_en))
+            } else {
+                None
+            };
+        }
     }
 
     fn capture_composing_snapshot(&self) -> ComposingSnapshot {
@@ -364,6 +503,9 @@ impl ToraHimeEngine {
             human_boundary_positions: self.human_boundary_positions.clone(),
             has_explicit_correction: self.has_explicit_correction,
             english_suggestion: self.english_suggestion.clone(),
+            glide_word_spans: self.glide_word_spans.clone(),
+            last_qwerty_source: self.last_qwerty_source,
+            standalone_i_span: self.standalone_i_span,
         }
     }
 
@@ -388,6 +530,9 @@ impl ToraHimeEngine {
         self.human_boundary_positions = snap.human_boundary_positions;
         self.has_explicit_correction = snap.has_explicit_correction;
         self.english_suggestion = snap.english_suggestion;
+        self.glide_word_spans = snap.glide_word_spans;
+        self.last_qwerty_source = snap.last_qwerty_source;
+        self.standalone_i_span = snap.standalone_i_span;
         self.prev_active_segments.clear();
     }
 
@@ -402,14 +547,17 @@ impl ToraHimeEngine {
         self.locked_prefix.clear();
         self.prev_active_segments.clear();
         self.human_boundary_positions.clear();
+        self.glide_word_spans.clear();
+        self.last_qwerty_source = QwertyInputSource::None;
+        self.standalone_i_span = None;
         self.composing_undo_stack.clear();
         self.last_commit_snapshot = None;
         self.has_explicit_correction = false;
         self.english_suggestion = None;
     }
 
-    pub fn append_kana(&mut self, text: &str) {
-        if !text.is_empty() {
+    fn append_kana_inner(&mut self, text: &str, push_undo: bool) {
+        if !text.is_empty() && push_undo {
             self.push_undo_snapshot();
             if !self.incognito && text.chars().count() == 1 {
                 if let (Some(intended), Some((deleted, ts))) =
@@ -445,12 +593,161 @@ impl ToraHimeEngine {
         self.last_glide_alternates.clear();
     }
 
+    pub fn append_kana(&mut self, text: &str) {
+        self.standalone_i_span = None;
+        self.last_qwerty_source = QwertyInputSource::None;
+        self.append_kana_inner(text, true);
+    }
+
+    fn is_preceded_by_english_glide_context(&self) -> bool {
+        if self.last_qwerty_source == QwertyInputSource::EnglishGlide {
+            return true;
+        }
+        let before = if self.cursor_pos > 0 {
+            let b = char_to_byte_idx(&self.reading, self.cursor_pos);
+            self.reading[..b].trim_end_matches(|c| c == ' ' || c == '\t')
+        } else {
+            self.left_context.trim_end_matches(|c| c == ' ' || c == '\t')
+        };
+        if before.is_empty() {
+            return false;
+        }
+        let mut ascii_word_len = 0usize;
+        let mut last_ch = None;
+        for c in before.chars().rev() {
+            if c.is_ascii_alphabetic() {
+                if last_ch.is_none() {
+                    last_ch = Some(c);
+                }
+                ascii_word_len += 1;
+            } else {
+                break;
+            }
+        }
+        ascii_word_len >= 2 || (ascii_word_len == 1 && last_ch == Some('I'))
+    }
+
+    fn needs_auto_space_before_english(&self) -> bool {
+        if !self.glide_cfg.auto_space {
+            return false;
+        }
+        let prev = if self.cursor_pos > 0 {
+            let b = char_to_byte_idx(&self.reading, self.cursor_pos);
+            self.reading[..b].chars().last()
+        } else {
+            self.left_context.chars().last()
+        };
+        prev.map_or(false, |c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | ',' | '!' | '?' | ':' | ';')
+        })
+    }
+
+    fn is_sentence_start_before_cursor(&self) -> bool {
+        let mut combined = String::with_capacity(self.left_context.len() + self.reading.len());
+        combined.push_str(&self.left_context);
+        let b = char_to_byte_idx(&self.reading, self.cursor_pos.min(self.reading.chars().count()));
+        combined.push_str(&self.reading[..b]);
+        let trimmed = combined.trim_end_matches(|c| c == ' ' || c == '\t');
+        if trimmed.is_empty() {
+            return true;
+        }
+        trimmed
+            .chars()
+            .last()
+            .map_or(true, |c| matches!(c, '\n' | '.' | '!' | '?' | '。' | '！' | '？'))
+    }
+
+    fn replace_char_span_literal(&mut self, start: usize, end: usize, repl: &str) {
+        let old_len = end.saturating_sub(start);
+        let new_len = repl.chars().count();
+        let delta = new_len as isize - old_len as isize;
+        let sb = char_to_byte_idx(&self.reading, start);
+        let eb = char_to_byte_idx(&self.reading, end);
+        self.reading.replace_range(sb..eb, repl);
+        if self.cursor_pos >= end {
+            self.cursor_pos = (self.cursor_pos as isize + delta).max(0) as usize;
+        } else if self.cursor_pos > start {
+            self.cursor_pos = start + new_len;
+        }
+        self.unfreeze_from(start);
+        if delta != 0 {
+            self.shift_constraints_and_overrides(end, delta);
+        }
+    }
+
     pub fn append_romaji(&mut self, ch: &str) {
         if !ch.is_empty() {
             self.push_undo_snapshot();
         }
         let r_len = self.reading.chars().count();
         self.cursor_pos = self.cursor_pos.min(r_len);
+
+        // Context-aware standalone QWERTY `i` -> `I` vs `い`.
+        if ch == "i" || ch == "I" {
+            let pending_consonant = if self.cursor_pos >= r_len && !self.raw_romaji.is_empty() {
+                let mut trail = String::new();
+                for c in self.raw_romaji.chars().rev() {
+                    if c.is_ascii_alphabetic() {
+                        trail.push(c);
+                    } else {
+                        break;
+                    }
+                    if trail.len() >= 3 {
+                        break;
+                    }
+                }
+                let trail_rev: String = trail.chars().rev().collect();
+                let trial = format!("{trail_rev}i");
+                let conv = romaji_to_hiragana(&trial);
+                conv != format!("{}い", romaji_to_hiragana(&trail_rev)) && !conv.ends_with("い")
+            } else {
+                let b = char_to_byte_idx(&self.reading, self.cursor_pos);
+                let prev_ascii = self.reading[..b].chars().last();
+                if let Some(pc) = prev_ascii {
+                    if pc.is_ascii_alphabetic() {
+                        let trial = format!("{pc}i");
+                        let conv = romaji_to_hiragana(&trial);
+                        !conv.ends_with("い") && conv != trial
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+
+            if !pending_consonant {
+                if ch == "I" || self.is_preceded_by_english_glide_context() {
+                    let prefix = if self.needs_auto_space_before_english() { " " } else { "" };
+                    let ins = format!("{prefix}I");
+                    self.raw_romaji.clear();
+                    self.append_kana_inner(&ins, false);
+                    let i_end = self.cursor_pos;
+                    self.standalone_i_span = Some((i_end.saturating_sub(1), i_end, true));
+                    self.last_qwerty_source = QwertyInputSource::EnglishGlide;
+                    return;
+                }
+                // Romaji standalone `i` -> `い` (can retroactively flip to `I` on following English glide).
+                if self.cursor_pos >= r_len && (!self.raw_romaji.is_empty() || self.reading.is_empty()) {
+                    self.raw_romaji.push_str(ch);
+                    self.reading = romaji_to_hiragana(&self.raw_romaji);
+                    self.cursor_pos = self.reading.chars().count();
+                } else {
+                    self.raw_romaji.clear();
+                    self.append_kana_inner("い", false);
+                }
+                let i_end = self.cursor_pos;
+                self.standalone_i_span = Some((i_end.saturating_sub(1), i_end, false));
+                self.last_qwerty_source = QwertyInputSource::Romaji;
+                self.english_suggestion = None;
+                return;
+            }
+        }
+
+        // Standard Romaji input clears standalone `i` tracking.
+        self.standalone_i_span = None;
+        self.last_qwerty_source = QwertyInputSource::Romaji;
+
         if self.cursor_pos >= r_len && (!self.raw_romaji.is_empty() || self.reading.is_empty()) {
             self.raw_romaji.push_str(ch);
             self.reading = romaji_to_hiragana(&self.raw_romaji);
@@ -529,6 +826,39 @@ impl ToraHimeEngine {
         if self.cursor_pos == 0 {
             return false;
         }
+
+        // Glide whole-word backspace (enabled by default).
+        if self.glide_cfg.backspace_delete_word {
+            if let Some(idx) = self
+                .glide_word_spans
+                .iter()
+                .position(|&(s, e)| e == self.cursor_pos && s < e && e <= r_len)
+            {
+                self.push_undo_snapshot();
+                let (s, e) = self.glide_word_spans.remove(idx);
+                let del_len = e - s;
+                let s_byte = char_to_byte_idx(&self.reading, s);
+                let e_byte = char_to_byte_idx(&self.reading, e);
+                self.reading.drain(s_byte..e_byte);
+                self.raw_romaji.clear();
+                self.cursor_pos = s;
+                self.unfreeze_from(s);
+                for _ in 0..del_len {
+                    self.shift_constraints_and_overrides(s, -1);
+                }
+                let n = self.reading.chars().count();
+                self.constraints.pinned.retain(|&p| p < n);
+                self.constraints.forbidden.retain(|&p| p < n);
+                self.human_boundary_positions.retain(|&p| p < n);
+                self.display_pinned.clear();
+                self.display_forbidden.clear();
+                self.overrides.retain(|&(_, oe), _| oe <= n);
+                self.english_suggestion = None;
+                self.last_glide_alternates.clear();
+                return true;
+            }
+        }
+
         if !self.raw_romaji.is_empty() && self.cursor_pos >= r_len {
             self.push_undo_snapshot();
             self.raw_romaji.pop();
@@ -543,6 +873,12 @@ impl ToraHimeEngine {
             self.constraints.forbidden.retain(|&p| p < n);
             self.human_boundary_positions.retain(|&p| p < n);
             self.overrides.retain(|&(_, e), _| e <= n);
+            self.glide_word_spans.retain(|&(_, e)| e <= n);
+            if let Some((_, ie, _)) = self.standalone_i_span {
+                if ie > n {
+                    self.standalone_i_span = None;
+                }
+            }
             self.display_pinned.clear();
             self.display_forbidden.clear();
             true
@@ -614,42 +950,104 @@ impl ToraHimeEngine {
     }
 
     pub fn apply_glide_candidates(&mut self, cands: &[GlideCandidate]) {
-        if let Some(top) = cands.first() {
-            let alternates: Vec<String> = cands
+        self.apply_glide_candidates_with_options(cands, false, false);
+    }
+
+    pub fn apply_glide_candidates_with_options(
+        &mut self,
+        cands: &[GlideCandidate],
+        prefer_english: bool,
+        force_capitalize: bool,
+    ) {
+        let chosen = if prefer_english {
+            cands
                 .iter()
-                .skip(1)
-                .map(|c| c.text.clone())
-                .filter(|t| t != &top.text)
-                .collect();
-            match top.lang {
-                LanguageHint::JapaneseKana => {
-                    self.append_kana(&top.text);
-                    if let Some(en) = cands
-                        .iter()
-                        .find(|c| c.lang == LanguageHint::English && top.score - c.score <= 1.2)
-                    {
-                        self.english_suggestion = Some(en.text.clone());
+                .find(|c| c.lang == LanguageHint::English)
+                .or_else(|| cands.first())
+        } else {
+            cands.first()
+        };
+        let Some(top) = chosen else {
+            return;
+        };
+        let alternates: Vec<String> = cands
+            .iter()
+            .filter(|c| c.text != top.text)
+            .map(|c| c.text.clone())
+            .collect();
+
+        match top.lang {
+            LanguageHint::JapaneseKana => {
+                self.push_undo_snapshot();
+                // Retroactively flip standalone `I` back to `い` if followed by a Japanese glide.
+                if let Some((is, ie, true)) = self.standalone_i_span {
+                    if ie == self.cursor_pos && ie <= self.reading.chars().count() {
+                        let sb = char_to_byte_idx(&self.reading, is);
+                        let eb = char_to_byte_idx(&self.reading, ie);
+                        if &self.reading[sb..eb] == "I" {
+                            self.replace_char_span_literal(is, ie, "い");
+                        }
                     }
-                    self.last_glide_alternates = alternates;
                 }
-                LanguageHint::English => {
-                    let prev_is_ascii_alnum = if self.cursor_pos > 0 {
-                        self.reading
-                            .chars()
-                            .nth(self.cursor_pos - 1)
-                            .map_or(false, |c| c.is_ascii_alphanumeric())
-                    } else {
-                        false
-                    };
-                    let insert = if prev_is_ascii_alnum {
-                        format!(" {}", top.text)
-                    } else {
-                        top.text.clone()
-                    };
-                    self.append_kana(&insert);
-                    self.english_suggestion = None;
-                    self.last_glide_alternates = alternates;
+                let span_start = self.cursor_pos;
+                self.raw_romaji.clear();
+                self.append_kana_inner(&top.text, false);
+                let span_end = self.cursor_pos;
+                if span_end > span_start {
+                    self.glide_word_spans.push((span_start, span_end));
                 }
+                if let Some(en) = cands
+                    .iter()
+                    .find(|c| c.lang == LanguageHint::English && top.score - c.score <= 1.2)
+                {
+                    self.english_suggestion = Some(en.text.clone());
+                }
+                self.last_glide_alternates = alternates;
+                self.standalone_i_span = None;
+                self.last_qwerty_source = QwertyInputSource::JapaneseGlide;
+            }
+            LanguageHint::English => {
+                self.push_undo_snapshot();
+                // Retroactively flip sentence-initial standalone `い` -> `I` when followed by an English glide!
+                let mut replaced_initial_i = false;
+                if let Some((is, ie, false)) = self.standalone_i_span {
+                    if ie == self.cursor_pos && ie <= self.reading.chars().count() {
+                        let sb = char_to_byte_idx(&self.reading, is);
+                        let eb = char_to_byte_idx(&self.reading, ie);
+                        if &self.reading[sb..eb] == "い" {
+                            self.replace_char_span_literal(is, ie, "I");
+                            replaced_initial_i = true;
+                        }
+                    }
+                }
+
+                let mut word = top.text.clone();
+                let is_start = self.is_sentence_start_before_cursor();
+                let should_cap = force_capitalize
+                    || word == "i"
+                    || word.starts_with("i'")
+                    || (self.glide_cfg.auto_capitalize_first && is_start && !replaced_initial_i);
+                if should_cap {
+                    word = capitalize_first_ascii(&word);
+                }
+
+                let needs_space = self.needs_auto_space_before_english() || replaced_initial_i;
+                let insert = if needs_space && self.glide_cfg.auto_space {
+                    format!(" {word}")
+                } else {
+                    word
+                };
+                let span_start = self.cursor_pos;
+                self.raw_romaji.clear();
+                self.append_kana_inner(&insert, false);
+                let span_end = self.cursor_pos;
+                if span_end > span_start {
+                    self.glide_word_spans.push((span_start, span_end));
+                }
+                self.english_suggestion = None;
+                self.last_glide_alternates = alternates;
+                self.standalone_i_span = None;
+                self.last_qwerty_source = QwertyInputSource::EnglishGlide;
             }
         }
     }
@@ -751,10 +1149,11 @@ impl ToraHimeEngine {
 
         let local_segs: Vec<(usize, usize, String, String)> = match self.mode {
             EngineMode::LexiconOnly => {
-                let (mut edges, n) = torahime_mitsume::build_lattice(
+                let (mut edges, n) = torahime_mitsume::build_lattice_with_addons(
                     gap_reading,
                     &self.mitsume.dict,
                     &self.mitsume.user_lexicon,
+                    &self.mitsume.addon_lexicon,
                 );
                 ensure_merged_span_edges(gap_reading, &mut edges, local_constraints);
                 let paths = torahime_mitsume::lexicon_kbest(&edges, n, 1, local_constraints);
@@ -807,26 +1206,170 @@ impl ToraHimeEngine {
                     })
                     .unwrap_or_default()
             }
-            EngineMode::NagamochiOnly => {
+            EngineMode::TorahimeEngineOnly => {
                 if allow_heavy {
-                    if let Some(ref mut ng) = self.nagamochi {
+                    // Method C: Exact user dictionary entry for special non-standard outputs (emails, kaomoji, URLs, short custom terms).
+                    let exact_user_special = self
+                        .mitsume
+                        .user_lexicon
+                        .lookup(gap_reading)
+                        .iter()
+                        .find(|(surf, _)| {
+                            !self.mitsume.user_lexicon.is_suppressed(gap_reading, surf)
+                                && (surf.contains('@')
+                                    || surf.contains("://")
+                                    || surf.chars().any(|c| !('\u{3040}'..='\u{30FF}').contains(&c) && !('\u{3400}'..='\u{9FFF}').contains(&c) && !c.is_ascii_alphanumeric()))
+                        })
+                        .map(|(surf, _)| surf.clone());
+                    let has_kana = gap_reading.chars().any(|c| {
+                        ('\u{3041}'..='\u{309F}').contains(&c)
+                            || ('\u{30A1}'..='\u{30FA}').contains(&c)
+                    });
+                    if let Some(direct_surf) = exact_user_special {
+                        vec![(0, g_len, gap_reading.to_string(), direct_surf)]
+                    } else if has_kana && self.torahime_engine.is_some() {
+                        let injections = collect_dict_injections(
+                            gap_reading,
+                            &self.mitsume.dict,
+                            &self.mitsume.user_lexicon,
+                            &self.mitsume.addon_lexicon,
+                        );
                         let kata = hira_to_kata(gap_reading);
-                        let gen = ng.generate_cancellable(
+                        let te = self.torahime_engine.as_mut().unwrap();
+                        let gen = te.generate_cancellable_with_injections(
                             &kata,
                             gap_left_ctx,
                             gap_right_ctx,
+                            &injections,
                             g_len * 3 + 8,
                             self.hybrid_cfg.nagamochi_budget_ms,
                             cancel,
                         )?;
-                        used_nagamochi = true;
-                        used_rag = gen.used_correction_rag;
-                        segment_surface_with_reading(
+                        let suppressed = !gen.text.is_empty()
+                            && self.mitsume.user_lexicon.is_suppressed(gap_reading, &gen.text);
+                        if !gen.text.is_empty() && !suppressed {
+                            used_nagamochi = true;
+                            used_rag = gen.used_correction_rag;
+                            segment_surface_with_reading(
+                                gap_reading,
+                                &gen.text,
+                                &self.display_pinned,
+                                &self.display_forbidden,
+                            )
+                        } else {
+                            let conv = self.mitsume.convert_with_options(
+                                gap_reading,
+                                gap_left_ctx,
+                                gap_right_ctx,
+                                local_constraints,
+                                1,
+                                true,
+                                torahime_mitsume::config::MAX_CONTEXT,
+                                cancel,
+                            )?;
+                            used_mitsume_neural = conv.used_neural;
+                            conv.candidates
+                                .first()
+                                .map(|c| {
+                                    c.segments
+                                        .iter()
+                                        .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        }
+                    } else {
+                        let conv = self.mitsume.convert_with_options(
                             gap_reading,
-                            &gen.text,
-                            &self.display_pinned,
-                            &self.display_forbidden,
-                        )
+                            gap_left_ctx,
+                            gap_right_ctx,
+                            local_constraints,
+                            1,
+                            true,
+                            torahime_mitsume::config::MAX_CONTEXT,
+                            cancel,
+                        )?;
+                        used_mitsume_neural = conv.used_neural;
+                        conv.candidates
+                            .first()
+                            .map(|c| {
+                                c.segments
+                                    .iter()
+                                    .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
+                } else {
+                    let conv = self.mitsume.convert_with_options(
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        1,
+                        false,
+                        32,
+                        cancel,
+                    )?;
+                    used_mitsume_neural = conv.used_neural;
+                    conv.candidates
+                        .first()
+                        .map(|c| {
+                            c.segments
+                                .iter()
+                                .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+            }
+            EngineMode::NagamochiOnly => {
+                if allow_heavy {
+                    let has_kana = gap_reading.chars().any(|c| {
+                        ('\u{3041}'..='\u{309F}').contains(&c)
+                            || ('\u{30A1}'..='\u{30FA}').contains(&c)
+                    });
+                    if has_kana {
+                        if let Some(ref mut ng) = self.nagamochi {
+                            let kata = hira_to_kata(gap_reading);
+                            let gen = ng.generate_cancellable(
+                                &kata,
+                                gap_left_ctx,
+                                gap_right_ctx,
+                                g_len * 3 + 8,
+                                self.hybrid_cfg.nagamochi_budget_ms,
+                                cancel,
+                            )?;
+                            used_nagamochi = true;
+                            used_rag = gen.used_correction_rag;
+                            segment_surface_with_reading(
+                                gap_reading,
+                                &gen.text,
+                                &self.display_pinned,
+                                &self.display_forbidden,
+                            )
+                        } else {
+                            let conv = self.mitsume.convert_with_options(
+                                gap_reading,
+                                gap_left_ctx,
+                                gap_right_ctx,
+                                local_constraints,
+                                1,
+                                true,
+                                torahime_mitsume::config::MAX_CONTEXT,
+                                cancel,
+                            )?;
+                            used_mitsume_neural = conv.used_neural;
+                            conv.candidates
+                                .first()
+                                .map(|c| {
+                                    c.segments
+                                        .iter()
+                                        .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        }
                     } else {
                         let conv = self.mitsume.convert_with_options(
                             gap_reading,
@@ -874,7 +1417,8 @@ impl ToraHimeEngine {
             }
             EngineMode::Hybrid => {
                 if !self.mitsume.has_full_dict() && allow_heavy && g_len <= 36 {
-                    if let Some(ref mut ng) = self.nagamochi {
+                    let rwkv = self.nagamochi.as_mut().or(self.torahime_engine.as_mut());
+                    if let Some(ng) = rwkv {
                         let kata = hira_to_kata(gap_reading);
                         let gen = ng.generate_cancellable(
                             &kata,
@@ -929,7 +1473,8 @@ impl ToraHimeEngine {
                 let mut best_idx = 0usize;
 
                 if allow_heavy && g_len <= 36 && conv.candidates.len() > 1 {
-                    if let Some(ref mut ng) = self.nagamochi {
+                    let rwkv = self.nagamochi.as_mut().or(self.torahime_engine.as_mut());
+                    if let Some(ng) = rwkv {
                         let margin = conv.candidates[0].score - conv.candidates[1].score;
                         let top_is_all_kana = conv.candidates[0]
                             .text
@@ -1193,7 +1738,7 @@ impl ToraHimeEngine {
                 next_prev_active.push((rs, re, s.clone()));
             }
         }
-        if self.cursor_pos == r_len && self.mode != EngineMode::NagamochiOnly {
+        if self.cursor_pos == r_len && !self.mode.is_rwkv_direct() {
             let mut freeze_cursor = locked_end;
             for seg in assembled.iter_mut() {
                 let (rs, re, ref r, ref s, ref mut is_locked) = *seg;
@@ -1363,8 +1908,8 @@ impl ToraHimeEngine {
         }
 
         let Some((r_pos, affect_start, is_merge)) = target_rpos else {
-            // In NagamochiOnly mode a display-only toggle may still exist.
-            if self.mode == EngineMode::NagamochiOnly
+            // In RWKV-direct modes a display-only toggle may still exist.
+            if self.mode.is_rwkv_direct()
                 && self.last_state.reading == self.reading
                 && !self.last_state.display_text.is_empty()
             {
@@ -1409,8 +1954,8 @@ impl ToraHimeEngine {
         self.unfreeze_from(affect_start);
         self.human_boundary_positions.insert(r_pos);
 
-        if self.mode == EngineMode::NagamochiOnly
-            && self.last_state.mode == EngineMode::NagamochiOnly
+        if self.mode.is_rwkv_direct()
+            && self.last_state.mode == self.mode
             && self.last_state.reading == self.reading
             && !self.last_state.display_text.is_empty()
         {
@@ -1441,7 +1986,7 @@ impl ToraHimeEngine {
 
     /// Toggles a `|` divider directly at a reading character boundary index,
     /// preserving all non-conflicting human overrides, previously validated prefix segments,
-    /// and existing Nagamochi surface/segments when in `NagamochiOnly` mode.
+    /// and existing RWKV surface/segments when in `NagamochiOnly` / `TorahimeEngineOnly` mode.
     pub fn toggle_boundary_at_reading_pos(&mut self, r_pos: usize) -> LiveConversionState {
         let n = self.reading.chars().count();
         if r_pos == 0 || r_pos >= n {
@@ -1449,8 +1994,8 @@ impl ToraHimeEngine {
         }
         self.push_undo_snapshot();
 
-        if self.mode == EngineMode::NagamochiOnly
-            && self.last_state.mode == EngineMode::NagamochiOnly
+        if self.mode.is_rwkv_direct()
+            && self.last_state.mode == self.mode
             && self.last_state.reading == self.reading
             && !self.last_state.segments.is_empty()
         {
@@ -1636,6 +2181,24 @@ impl ToraHimeEngine {
                     score,
                     source: "typo".to_string(),
                 });
+            }
+        }
+        // Ensure Katakana ranks ahead of ASCII English for kana readings even after Glide/typo injection.
+        if torahime_mitsume::is_kana_reading_str(&seg.reading) {
+            let mut pairs: Vec<(String, f32)> =
+                items.iter().map(|it| (it.text.clone(), it.score)).collect();
+            let orig_order: Vec<String> = pairs.iter().map(|(s, _)| s.clone()).collect();
+            torahime_mitsume::prioritize_katakana_over_english(&seg.reading, &mut pairs);
+            if pairs.iter().map(|(s, _)| s.as_str()).ne(orig_order.iter().map(String::as_str)) {
+                let mut reordered = Vec::with_capacity(items.len());
+                for (surf, sc) in pairs {
+                    if let Some(pos) = items.iter().position(|it| it.text == surf) {
+                        let mut it = items.remove(pos);
+                        it.score = sc;
+                        reordered.push(it);
+                    }
+                }
+                items = reordered;
             }
         }
         items
@@ -1882,13 +2445,16 @@ impl ToraHimeEngine {
         }
 
         if !committed.is_empty() {
+            let rk = if is_corr {
+                Some(hira_to_kata(&reading_snapshot))
+            } else {
+                None
+            };
             if let Some(ref mut ng) = self.nagamochi {
-                let rk = if is_corr {
-                    Some(hira_to_kata(&reading_snapshot))
-                } else {
-                    None
-                };
                 ng.record_commit(rk.as_deref(), &committed, is_corr);
+            }
+            if let Some(ref mut te) = self.torahime_engine {
+                te.record_commit(rk.as_deref(), &committed, is_corr);
             }
             self.left_context.push_str(&committed);
             let lc: Vec<char> = self.left_context.chars().collect();
@@ -1917,7 +2483,7 @@ impl ToraHimeEngine {
     }
 
     /// Commits arbitrary text directly (e.g., tapping the seamless English suggestion chip on QWERTY),
-    /// advances `left_context` and Nagamochi persistent history, and clears composing state.
+    /// advances `left_context` and RWKV persistent history, and clears composing state.
     pub fn commit_direct(&mut self, text: &str) -> String {
         let prev_left_context = self.left_context.clone();
         if !text.is_empty() && !self.reading.is_empty() {
@@ -1933,6 +2499,9 @@ impl ToraHimeEngine {
         if !text.is_empty() {
             if let Some(ref mut ng) = self.nagamochi {
                 ng.record_commit(None, text, false);
+            }
+            if let Some(ref mut te) = self.torahime_engine {
+                te.record_commit(None, text, false);
             }
             self.left_context.push_str(text);
             let lc: Vec<char> = self.left_context.chars().collect();
@@ -1976,6 +2545,9 @@ impl ToraHimeEngine {
         if let Some(ref mut ng) = self.nagamochi {
             ng.undo_last_commit();
         }
+        if let Some(ref mut te) = self.torahime_engine {
+            te.undo_last_commit();
+        }
         self.left_context = snap.prev_left_context;
         self.restore_composing_snapshot(snap.composing);
         self.composing_undo_stack = snap.undo_stack;
@@ -1993,6 +2565,9 @@ impl ToraHimeEngine {
         self.locked_prefix.clear();
         self.prev_active_segments.clear();
         self.human_boundary_positions.clear();
+        self.glide_word_spans.clear();
+        self.last_qwerty_source = QwertyInputSource::None;
+        self.standalone_i_span = None;
         self.composing_undo_stack.clear();
         self.last_deleted_char = None;
         self.last_glide_alternates.clear();
@@ -2002,12 +2577,17 @@ impl ToraHimeEngine {
     }
 
     pub fn undo_last_commit(&mut self) -> bool {
-        self.nagamochi.as_mut().map_or(false, |ng| ng.undo_last_commit())
+        let ng_ok = self.nagamochi.as_mut().map_or(false, |ng| ng.undo_last_commit());
+        let te_ok = self.torahime_engine.as_mut().map_or(false, |te| te.undo_last_commit());
+        ng_ok || te_ok
     }
 
     pub fn clear_history(&mut self) {
         if let Some(ref mut ng) = self.nagamochi {
             ng.clear_history();
+        }
+        if let Some(ref mut te) = self.torahime_engine {
+            te.clear_history();
         }
         self.mitsume.clear_cache();
         self.typo_learner.clear();
@@ -2017,6 +2597,9 @@ impl ToraHimeEngine {
         self.incognito = incognito;
         if let Some(ref mut ng) = self.nagamochi {
             ng.set_incognito(incognito);
+        }
+        if let Some(ref mut te) = self.torahime_engine {
+            te.set_incognito(incognito);
         }
     }
 }
@@ -2260,7 +2843,96 @@ fn align_surface_to_reading(r_chars: &[char], s_chars: &[char]) -> Vec<usize> {
     pos
 }
 
-/// Heuristic script-transition segmenter for pure `NagamochiOnly` output, respecting exact display `|` indices.
+fn capitalize_first_ascii(s: &str) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(s.len());
+    out.push(first.to_ascii_uppercase());
+    out.push_str(chars.as_str());
+    out
+}
+
+/// Collects up to 4 `(katakana_reading, surface)` pairs matching sub-spans of `gap_reading`
+/// for `torahime-engine` Method A on-demand prompt injection.
+fn collect_dict_injections(
+    gap_reading: &str,
+    base_dict: &torahime_mitsume::Dictionary,
+    user: &torahime_mitsume::UserLexicon,
+    addon: &torahime_mitsume::AddonLexicon,
+) -> Vec<(String, String)> {
+    let r_chars: Vec<char> = gap_reading
+        .chars()
+        .map(torahime_mitsume::kata_to_hira)
+        .collect();
+    let n = r_chars.len();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: rustc_hash::FxHashSet<(String, String)> = rustc_hash::FxHashSet::default();
+
+    // 1. User dictionary entries matching sub-spans (highest priority, non-suppressed).
+    for len in (1..=n.min(12)).rev() {
+        for start in 0..=(n - len) {
+            let sub: String = r_chars[start..start + len].iter().collect();
+            for (surf, _) in user.lookup(&sub) {
+                if !user.is_suppressed(&sub, surf) {
+                    let kata = hira_to_kata(&sub);
+                    if seen.insert((kata.clone(), surf.clone())) {
+                        out.push((kata, surf.clone()));
+                        if out.len() >= 4 {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Add-on dictionary entries matching sub-spans >= 2 chars whose top surface isn't already #1 in base_dict.
+    if addon.entry_count() > 0 {
+        for len in (2..=n.min(12)).rev() {
+            for start in 0..=(n - len) {
+                let sub: String = r_chars[start..start + len].iter().collect();
+                let addon_hits = addon.lookup(&sub);
+                if addon_hits.is_empty() {
+                    continue;
+                }
+                let base_top = std::cell::RefCell::new(None::<String>);
+                base_dict.visit_entries(
+                    &sub,
+                    |sf, _| {
+                        let mut bt = base_top.borrow_mut();
+                        if bt.is_none() {
+                            *bt = Some(sf.to_string());
+                        }
+                    },
+                    |_, _| {},
+                );
+                let bt = base_top.into_inner();
+                for (surf, _) in addon_hits {
+                    if user.is_suppressed(&sub, surf) || surf == &sub {
+                        continue;
+                    }
+                    if bt.as_deref() == Some(surf.as_str()) {
+                        continue;
+                    }
+                    let kata = hira_to_kata(&sub);
+                    if seen.insert((kata.clone(), surf.clone())) {
+                        out.push((kata, surf.clone()));
+                        if out.len() >= 4 {
+                            return out;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Heuristic script-transition segmenter for pure `NagamochiOnly` / `TorahimeEngineOnly` output,
+/// isolating brackets (`（こんにちは）` -> `（ | こんにちは | ）`) and respecting exact display `|` indices.
 fn segment_surface_with_reading(
     reading: &str,
     surface: &str,
@@ -2273,7 +2945,9 @@ fn segment_surface_with_reading(
         return Vec::new();
     }
     let char_class = |c: char| -> u8 {
-        if ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c) {
+        if torahime_mitsume::symbols::is_bracket_char(c) {
+            4 // Brackets always isolate
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c) {
             1 // Kanji
         } else if ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー' {
             2 // Katakana
@@ -2285,10 +2959,14 @@ fn segment_surface_with_reading(
     };
     let mut cuts = vec![0usize];
     for i in 1..s_chars.len() {
-        let prev_c = char_class(s_chars[i - 1]);
-        let curr_c = char_class(s_chars[i]);
+        let prev_ch = s_chars[i - 1];
+        let curr_ch = s_chars[i];
+        let prev_c = char_class(prev_ch);
+        let curr_c = char_class(curr_ch);
+        let bracket_edge = torahime_mitsume::symbols::is_bracket_char(prev_ch)
+            || torahime_mitsume::symbols::is_bracket_char(curr_ch);
         if display_pinned.contains(&i)
-            || (prev_c != curr_c && !display_forbidden.contains(&i))
+            || ((prev_c != curr_c || bracket_edge) && !display_forbidden.contains(&i))
         {
             cuts.push(i);
         }
@@ -2720,7 +3398,7 @@ mod tests {
         ];
         eng.apply_glide_candidates(&cands);
         let st = eng.convert_live_fast();
-        assert_eq!(st.display_text, "answer");
+        assert_eq!(st.display_text, "Answer");
         assert_eq!(st.english_suggestion, None);
     }
 
@@ -2794,4 +3472,196 @@ mod tests {
             .collect();
         assert_eq!(sp_pairs, vec![("きょう", "今日"), ("はいい", "はいい")]);
     }
+
+    #[test]
+    fn test_torahime_engine_only_mode_default_and_fallback() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        assert_eq!(eng.mode, EngineMode::TorahimeEngineOnly);
+        assert!(eng.mode.is_rwkv_direct());
+        assert!(!eng.is_torahime_engine_loaded());
+
+        eng.append_kana("きょうはいいてんき");
+        let st = eng.convert_live();
+        assert_eq!(st.mode, EngineMode::TorahimeEngineOnly);
+        assert_eq!(st.display_text, "今日はいい天気");
+        assert!(st.segmented_text.contains('|'));
+    }
+
+    #[test]
+    fn test_bracket_segmentation_and_halfwidth_conversion() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+
+        eng.append_kana("（こんにちは）");
+        let st = eng.convert_live_fast();
+        let surfaces: Vec<&str> = st.segments.iter().map(|s| s.surface.as_str()).collect();
+        assert_eq!(surfaces, vec!["（", "こんにちは", "）"], "got {surfaces:?}");
+
+        // Selecting half-width opening bracket converts partner closing bracket too!
+        let cands = eng.segment_candidates(0);
+        let texts: Vec<&str> = cands.iter().map(|c| c.text.as_str()).collect();
+        assert!(texts.contains(&"("), "expected half-width '(' candidate, got {texts:?}");
+        let converted = eng.select_segment_candidate(0, "(");
+        assert_eq!(converted.display_text, "(こんにちは)");
+
+        // Empty pair （） must also split into two segments.
+        eng.clear_composing();
+        eng.append_kana("（）");
+        let empty_pair = eng.convert_live_fast();
+        let pair_surfaces: Vec<&str> = empty_pair.segments.iter().map(|s| s.surface.as_str()).collect();
+        assert_eq!(pair_surfaces, vec!["（", "）"], "got {pair_surfaces:?}");
+
+        // Also check heuristic segment_surface_with_reading for RWKV direct modes.
+        let empty = BTreeSet::new();
+        let rwkv_segs = segment_surface_with_reading("（こんにちは）", "（こんにちは）", &empty, &empty);
+        let rwkv_surfaces: Vec<&str> = rwkv_segs.iter().map(|s| s.3.as_str()).collect();
+        assert_eq!(rwkv_surfaces, vec!["（", "こんにちは", "）"]);
+
+        // Non-kana gaps must stay intact during heavy refine in TorahimeEngineOnly.
+        eng.set_mode(EngineMode::TorahimeEngineOnly);
+        eng.clear_composing();
+        eng.append_kana("（）");
+        let _ = eng.convert_live_fast();
+        let refined_brackets = eng.refine_live_cancellable(None).expect("refine");
+        assert_eq!(refined_brackets.display_text, "（）");
+    }
+
+    #[test]
+    fn test_glide_auto_space_auto_cap_and_word_backspace() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        // Defaults are all true.
+        assert!(eng.glide_cfg.auto_space);
+        assert!(eng.glide_cfg.auto_capitalize_first);
+        assert!(eng.glide_cfg.backspace_delete_word);
+
+        let hello = vec![GlideCandidate {
+            text: "hello".into(),
+            raw_keys: "hello".into(),
+            lang: LanguageHint::English,
+            score: 1.5,
+        }];
+        let world = vec![GlideCandidate {
+            text: "world".into(),
+            raw_keys: "world".into(),
+            lang: LanguageHint::English,
+            score: 1.5,
+        }];
+
+        eng.apply_glide_candidates(&hello);
+        assert_eq!(eng.convert_live_fast().display_text, "Hello");
+        eng.apply_glide_candidates(&world);
+        assert_eq!(eng.convert_live_fast().display_text, "Hello world");
+
+        // Whole-word glide backspace deletes " world".
+        assert!(eng.backspace());
+        assert_eq!(eng.convert_live_fast().display_text, "Hello");
+
+        // Turn all options OFF -> lowercase, no space, single-char backspace.
+        eng.glide_cfg = GlideConfig {
+            auto_space: false,
+            auto_capitalize_first: false,
+            backspace_delete_word: false,
+        };
+        eng.clear_composing();
+        eng.apply_glide_candidates(&hello);
+        assert_eq!(eng.convert_live_fast().display_text, "hello");
+        eng.apply_glide_candidates(&world);
+        assert_eq!(eng.convert_live_fast().display_text, "helloworld");
+        assert!(eng.backspace());
+        assert_eq!(eng.convert_live_fast().display_text, "helloworl");
+    }
+
+    #[test]
+    fn test_qwerty_context_aware_i_switching() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+
+        // Case 1: standalone tap 'i' -> 'い', then English glide "think" -> retroactively flips to "I think".
+        eng.append_romaji("i");
+        assert_eq!(eng.reading, "い");
+        eng.apply_glide_candidates(&[GlideCandidate {
+            text: "think".into(),
+            raw_keys: "think".into(),
+            lang: LanguageHint::English,
+            score: 1.2,
+        }]);
+        assert_eq!(eng.convert_live_fast().display_text, "I think");
+
+        // Case 2: English glide "hello", then tap 'i' -> "Hello I".
+        eng.clear_composing();
+        eng.apply_glide_candidates(&[GlideCandidate {
+            text: "hello".into(),
+            raw_keys: "hello".into(),
+            lang: LanguageHint::English,
+            score: 1.2,
+        }]);
+        eng.append_romaji("i");
+        assert_eq!(eng.convert_live_fast().display_text, "Hello I");
+
+        // Case 3: Japanese romaji "きょうは" + tap 'i' -> "きょうはい" (kana, NOT I).
+        eng.clear_composing();
+        for ch in "kyouha".chars() {
+            eng.append_romaji(&ch.to_string());
+        }
+        eng.append_romaji("i");
+        assert_eq!(eng.reading, "きょうはい");
+
+        // Case 4: consonant "k" + "i" -> "き".
+        eng.clear_composing();
+        eng.append_romaji("k");
+        eng.append_romaji("i");
+        assert_eq!(eng.reading, "き");
+
+        // Case 5: "Hello I" followed by Japanese glide -> flips "I" back to "い".
+        eng.clear_composing();
+        eng.apply_glide_candidates(&[GlideCandidate {
+            text: "hello".into(),
+            raw_keys: "hello".into(),
+            lang: LanguageHint::English,
+            score: 1.2,
+        }]);
+        eng.append_romaji("i");
+        assert_eq!(eng.convert_live_fast().display_text, "Hello I");
+        eng.apply_glide_candidates(&[GlideCandidate {
+            text: "てんき".into(),
+            raw_keys: "tenki".into(),
+            lang: LanguageHint::JapaneseKana,
+            score: 1.2,
+        }]);
+        assert!(
+            eng.reading.contains("いてんき") || eng.reading.contains("い てんき"),
+            "expected 'I' to flip back to 'い' before JP glide, got reading={:?}",
+            eng.reading
+        );
+    }
+
+    #[test]
+    fn test_katakana_prioritized_over_english_in_segment_candidates() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+
+        let dir = std::env::temp_dir().join("torahime_core_addon_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let tsv = dir.join("pokemon.tsv");
+        std::fs::write(
+            &tsv,
+            "ぴかちゅう\tPikachu\tアルファベット\nぴかちゅう\tピカチュウ\t固有名詞\n",
+        )
+        .unwrap();
+        assert!(eng.set_addon_dict_files(&[tsv.as_path()]) >= 2);
+
+        eng.append_kana("ぴかちゅう");
+        let _ = eng.convert_live_fast();
+        let cands = eng.segment_candidates(0);
+        let texts: Vec<&str> = cands.iter().map(|c| c.text.as_str()).collect();
+        let kata_pos = texts.iter().position(|&t| t == "ピカチュウ").expect("ピカチュウ missing");
+        let eng_pos = texts.iter().position(|&t| t == "Pikachu").expect("Pikachu missing");
+        assert!(
+            kata_pos < eng_pos,
+            "expected カタカナ before English, got {texts:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

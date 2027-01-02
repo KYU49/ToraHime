@@ -965,3 +965,91 @@ fn normalize_reading(s: &str) -> String {
         })
         .collect()
 }
+
+#[inline]
+fn is_ascii_english_surface(s: &str) -> bool {
+    let mut has_alpha = false;
+    for c in s.chars() {
+        if c.is_ascii_alphabetic() {
+            has_alpha = true;
+        } else if !c.is_ascii_digit()
+            && !matches!(c, '-' | '\'' | '.' | '_' | ' ' | '&' | '+' | '#' | '/')
+        {
+            return false;
+        }
+    }
+    has_alpha
+}
+
+/// Separate read-only lexicon holding enabled downloadable/add-on dictionaries
+/// (e.g., nico-pixiv Pokémon/meme/anime dictionary, SKK propernoun/jinmei/station)
+/// without polluting the user's personal `UserLexicon`.
+#[derive(Default, Clone)]
+pub struct AddonLexicon {
+    entries: FxHashMap<String, Vec<(String, i32)>>,
+    total_entries: usize,
+}
+
+impl AddonLexicon {
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.total_entries = 0;
+    }
+
+    pub fn lookup(&self, reading: &str) -> &[(String, i32)] {
+        self.entries.get(reading).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.total_entries
+    }
+
+    /// Appends normalized UTF-8 Mozc/Gboard TSV entries (`reading\tsurface[\tpos[\tcomment]]`).
+    pub fn load_tsv_str(&mut self, tsv: &str) -> usize {
+        let mut added = 0usize;
+        for line in tsv.lines() {
+            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split('\t').collect();
+            if cols.len() < 2 {
+                continue;
+            }
+            let raw_r = cols[0].trim();
+            let surface = cols[1].trim();
+            if raw_r.is_empty() || raw_r == "*" || surface.is_empty() {
+                continue;
+            }
+            let pos = cols.get(2).map(|s| s.trim()).unwrap_or("");
+            if pos == "抑制単語" {
+                continue;
+            }
+            let norm_r = normalize_reading(raw_r);
+            if norm_r.chars().count() == 1 && surface == norm_r {
+                continue;
+            }
+            let cost = if surface == norm_r {
+                4200
+            } else if pos == "アルファベット" || is_ascii_english_surface(surface) {
+                3400
+            } else {
+                2000
+            };
+            let list = self.entries.entry(norm_r).or_default();
+            if let Some(existing) = list.iter_mut().find(|(s, _)| s == surface) {
+                existing.1 = existing.1.min(cost);
+            } else {
+                list.push((surface.to_string(), cost));
+                self.total_entries += 1;
+                added += 1;
+            }
+        }
+        added
+    }
+
+    pub fn load_tsv_file(&mut self, path: &Path) -> std::io::Result<usize> {
+        let content = std::fs::read_to_string(path)?;
+        Ok(self.load_tsv_str(&content))
+    }
+}

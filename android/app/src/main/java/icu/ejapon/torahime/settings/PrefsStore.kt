@@ -30,7 +30,10 @@ class PrefsStore(private val context: Context) {
     }
 
     var engineMode: EngineMode
-        get() = EngineMode.fromWire(prefs.getString(KEY_MODE, EngineMode.HYBRID.wireName) ?: "hybrid")
+        get() = EngineMode.fromWire(
+            prefs.getString(KEY_MODE, EngineMode.TORAHIME_ENGINE_ONLY.wireName)
+                ?: EngineMode.TORAHIME_ENGINE_ONLY.wireName
+        )
         set(value) = prefs.edit().putString(KEY_MODE, value.wireName).apply()
 
     var activeQwertyPreset: String
@@ -52,6 +55,22 @@ class PrefsStore(private val context: Context) {
     var showWarpedKeycaps: Boolean
         get() = prefs.getBoolean(KEY_SHOW_WARPED, true)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_WARPED, value).apply()
+
+    var glideAutoSpace: Boolean
+        get() = prefs.getBoolean(KEY_GLIDE_AUTO_SPACE, true)
+        set(value) = prefs.edit().putBoolean(KEY_GLIDE_AUTO_SPACE, value).apply()
+
+    var glideAutoCapitalize: Boolean
+        get() = prefs.getBoolean(KEY_GLIDE_AUTO_CAP, true)
+        set(value) = prefs.edit().putBoolean(KEY_GLIDE_AUTO_CAP, value).apply()
+
+    var glideBackspaceDeleteWord: Boolean
+        get() = prefs.getBoolean(KEY_GLIDE_WORD_BS, true)
+        set(value) = prefs.edit().putBoolean(KEY_GLIDE_WORD_BS, value).apply()
+
+    var qwertyGlobeSwitchesLang: Boolean
+        get() = prefs.getBoolean(KEY_QWERTY_GLOBE_LANG, false)
+        set(value) = prefs.edit().putBoolean(KEY_QWERTY_GLOBE_LANG, value).apply()
 
     var incognitoMode: Boolean
         get() = prefs.getBoolean(KEY_INCOGNITO, false)
@@ -85,6 +104,10 @@ class PrefsStore(private val context: Context) {
         get() = prefs.getString(KEY_USER_DICT_TSV, "") ?: ""
         set(value) = prefs.edit().putString(KEY_USER_DICT_TSV, value).apply()
 
+    var addonDictsMetaJson: String?
+        get() = prefs.getString(KEY_ADDON_DICTS_META, null)
+        set(value) = prefs.edit().putString(KEY_ADDON_DICTS_META, value).apply()
+
     var symbolWidthConfigJson: String?
         get() = prefs.getString(KEY_SYMBOL_WIDTH_JSON, null)
         set(value) = prefs.edit().putString(KEY_SYMBOL_WIDTH_JSON, value).apply()
@@ -96,6 +119,9 @@ class PrefsStore(private val context: Context) {
     var frequentSymbolsJson: String?
         get() = prefs.getString(KEY_FREQUENT_SYMBOLS_JSON, null)
         set(value) = prefs.edit().putString(KEY_FREQUENT_SYMBOLS_JSON, value).apply()
+
+    fun glideConfigJson(): String =
+        """{"auto_space":$glideAutoSpace,"auto_capitalize_first":$glideAutoCapitalize,"backspace_delete_word":$glideBackspaceDeleteWord}"""
 
     fun clipboardPolicy(): ClipboardPolicy = ClipboardPolicy(
         mode = clipboardLimitMode,
@@ -123,7 +149,7 @@ class PrefsStore(private val context: Context) {
     }
 
     companion object {
-        private const val CURRENT_MIGRATION_VER = 2
+        private const val CURRENT_MIGRATION_VER = 3
         private const val KEY_MIGRATION_VER = "prefs_migration_ver"
         private const val KEY_MODE = "engine_mode"
         private const val KEY_QWERTY_PRESET = "qwerty_preset"
@@ -132,6 +158,10 @@ class PrefsStore(private val context: Context) {
         private const val KEY_DISTORTION = "distortion_12key_json"
         private const val KEY_DISTORTION_PROFILES = "distortion_12key_profiles_json"
         private const val KEY_SHOW_WARPED = "show_warped_keycaps"
+        private const val KEY_GLIDE_AUTO_SPACE = "glide_auto_space"
+        private const val KEY_GLIDE_AUTO_CAP = "glide_auto_capitalize_first"
+        private const val KEY_GLIDE_WORD_BS = "glide_backspace_delete_word"
+        private const val KEY_QWERTY_GLOBE_LANG = "qwerty_globe_switches_lang"
         private const val KEY_INCOGNITO = "incognito_mode"
         private const val KEY_CLIP_ENABLED = "clip_enabled"
         private const val KEY_CLIP_MODE = "clip_mode"
@@ -139,6 +169,7 @@ class PrefsStore(private val context: Context) {
         private const val KEY_CLIP_MAX_COUNT = "clip_max_count"
         private const val KEY_CLIP_ENTRIES = "clip_entries_json"
         private const val KEY_USER_DICT_TSV = "user_dict_mozc_tsv"
+        private const val KEY_ADDON_DICTS_META = "addon_dicts_meta_json"
         private const val KEY_SYMBOL_WIDTH_JSON = "symbol_width_config_json"
         private const val KEY_TYPO_PROFILE_JSON = "typo_profile_json"
         private const val KEY_FREQUENT_SYMBOLS_JSON = "frequent_symbols_json"

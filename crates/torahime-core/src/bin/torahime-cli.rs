@@ -9,6 +9,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut mitsume_dir: Option<PathBuf> = None;
     let mut nagamochi_gguf: Option<PathBuf> = None;
+    let mut torahime_engine_gguf: Option<PathBuf> = None;
+    let mut addon_dicts: Vec<PathBuf> = Vec::new();
     let mut export_layouts: Option<PathBuf> = None;
     let mut bench = false;
     let mut test_rag = false;
@@ -23,6 +25,16 @@ fn main() {
             "--nagamochi-gguf" => {
                 i += 1;
                 nagamochi_gguf = args.get(i).map(PathBuf::from);
+            }
+            "--torahime-engine-gguf" => {
+                i += 1;
+                torahime_engine_gguf = args.get(i).map(PathBuf::from);
+            }
+            "--addon-dict" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    addon_dicts.push(PathBuf::from(p));
+                }
             }
             "--export-layouts" => {
                 i += 1;
@@ -70,6 +82,18 @@ fn main() {
             Err(e) => eprintln!("Failed to load Nagamochi: {e}"),
         }
     }
+    if let Some(path) = torahime_engine_gguf {
+        let t0 = Instant::now();
+        match engine.load_torahime_engine_gguf(&path, true, 64, None) {
+            Ok(()) => println!("Loaded torahime-engine GGUF from {} in {:.1} ms", path.display(), t0.elapsed().as_secs_f64() * 1000.0),
+            Err(e) => eprintln!("Failed to load torahime-engine: {e}"),
+        }
+    }
+    if !addon_dicts.is_empty() {
+        let refs: Vec<&std::path::Path> = addon_dicts.iter().map(|p| p.as_path()).collect();
+        let cnt = engine.set_addon_dict_files(&refs);
+        println!("Loaded {cnt} add-on dictionary entries from {} file(s)", refs.len());
+    }
 
     if test_rag {
         run_rag_test(&mut engine);
@@ -80,7 +104,7 @@ fn main() {
         return;
     }
 
-    println!("Commands: :mode <hybrid|mitsume|nagamochi|lexicon>, :ctx <left>|<right>, :split <idx>, :cand <seg>, :select <seg> <surf>, :commit, :bench, :quit");
+    println!("Commands: :mode <torahime_engine|hybrid|mitsume|nagamochi|lexicon>, :ctx <left>|<right>, :split <idx>, :cand <seg>, :select <seg> <surf>, :commit, :bench, :quit");
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     loop {

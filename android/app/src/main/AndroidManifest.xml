@@ -53,6 +53,12 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".settings.AddonDictionaryActivity"
+            android:exported="false"
+            android:label="追加辞書（拡張・有効/無効）"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".settings.SymbolWidthSettingsActivity"
             android:exported="false"
             android:label="記号の半角・全角設定"

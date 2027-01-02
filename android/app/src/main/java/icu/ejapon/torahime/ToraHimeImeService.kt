@@ -27,6 +27,7 @@ import icu.ejapon.torahime.model.KeyAction
 import icu.ejapon.torahime.model.KeyboardLayoutSpec
 import icu.ejapon.torahime.model.LiveConversionState
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
+import icu.ejapon.torahime.settings.AddonDictionaryManager
 import icu.ejapon.torahime.settings.DistortionProfileStore
 import icu.ejapon.torahime.settings.ModelManager
 import icu.ejapon.torahime.settings.PrefsStore
@@ -68,6 +69,7 @@ class ToraHimeImeService : InputMethodService() {
     private lateinit var prefs: PrefsStore
     private lateinit var distortionProfileStore: DistortionProfileStore
     private lateinit var modelManager: ModelManager
+    private lateinit var addonDictionaryManager: AddonDictionaryManager
     private lateinit var clipboardStore: ClipboardStore
     private lateinit var barView: LiveConversionBarView
     private lateinit var flick12KeyView: Flick12KeyView
@@ -83,9 +85,11 @@ class ToraHimeImeService : InputMethodService() {
     private var activeKeyboardMode: PanelMode = PanelMode.TWELVE_KEY_JA
     private var lastTwelveKeyMode: PanelMode = PanelMode.TWELVE_KEY_JA
     private var currentPanel: PanelMode = PanelMode.TWELVE_KEY_JA
+    private var qwertyEnglishMode: Boolean = false
     private var currentState: LiveConversionState = LiveConversionState()
     private var hasUndoableCommit = false
     private var lastCommittedText: String = ""
+    private var lastCommittedStandaloneIText: String = ""
     private var lastSweepDeleted: String = ""
     private var lastSweepDir: DeleteSweepDirection? = null
     private var enShiftActive = false
@@ -103,7 +107,11 @@ class ToraHimeImeService : InputMethodService() {
     private val refineRunnable = Runnable {
         val gen = inputGen.get()
         val mode = prefs.engineMode
-        if (mode != EngineMode.MITSUME_ONLY && mode != EngineMode.HYBRID && mode != EngineMode.NAGAMOCHI_ONLY) {
+        if (mode != EngineMode.MITSUME_ONLY &&
+            mode != EngineMode.HYBRID &&
+            mode != EngineMode.NAGAMOCHI_ONLY &&
+            mode != EngineMode.TORAHIME_ENGINE_ONLY
+        ) {
             return@Runnable
         }
         val rLen = currentState.reading.codePointCount(0, currentState.reading.length)
@@ -124,6 +132,7 @@ class ToraHimeImeService : InputMethodService() {
         prefs = PrefsStore(this)
         distortionProfileStore = DistortionProfileStore(prefs)
         modelManager = ModelManager(this)
+        addonDictionaryManager = AddonDictionaryManager(this, prefs)
         clipboardStore = ClipboardStore(this, prefs)
         clipboardStore.startListening()
         candidatePopup = CandidatePopupWindow(this)
@@ -169,7 +178,9 @@ class ToraHimeImeService : InputMethodService() {
                 hasPendingComposing = true
                 runEngine({ ToraHimeNative.toggleBoundaryReading(readingIdx) }) { json ->
                     applyStateJson(json, gen)
-                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY) {
+                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY &&
+                        prefs.engineMode != EngineMode.TORAHIME_ENGINE_ONLY
+                    ) {
                         scheduleRefineIfNeeded()
                     }
                 }
@@ -180,7 +191,9 @@ class ToraHimeImeService : InputMethodService() {
                 hasPendingComposing = true
                 runEngine({ ToraHimeNative.toggleBoundary(displayIdx) }) { json ->
                     applyStateJson(json, gen)
-                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY) {
+                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY &&
+                        prefs.engineMode != EngineMode.TORAHIME_ENGINE_ONLY
+                    ) {
                         scheduleRefineIfNeeded()
                     }
                 }
@@ -223,6 +236,7 @@ class ToraHimeImeService : InputMethodService() {
                             runCatching { currentInputConnection?.commitText(committed, 1) }
                             hasUndoableCommit = true
                             lastCommittedText = committed
+                            lastCommittedStandaloneIText = ""
                             lastSweepDeleted = ""
                             lastSweepDir = null
                             hasPendingComposing = false
@@ -285,17 +299,37 @@ class ToraHimeImeService : InputMethodService() {
             onDeleteSweepStart = ::startDeleteSweep
             onDeleteSweepMove = ::updateDeleteSweep
             onDeleteSweepEnd = ::finishDeleteSweep
-            onGlidePoints = { pointsJson ->
+            onGlidePointsWithShift = { pointsJson, hadShift ->
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = bumpInputGen()
+                val wasEmpty = !isComposingActive()
+                val pendingI = lastCommittedStandaloneIText
+                val preferEn = qwertyEnglishMode
                 hasPendingComposing = true
                 clearPostCommitUndo()
                 safeExec {
                     if (!ToraHimeNative.ensureLoaded()) return@safeExec
-                    val resp = ToraHimeNative.decodeGlideJson(pointsJson)
+                    val resp = ToraHimeNative.decodeGlideWithOptionsJson(pointsJson, preferEn, hadShift)
                     val obj = runCatching { org.json.JSONObject(resp) }.getOrNull()
+                    val topLang = obj?.optJSONArray("candidates")?.optJSONObject(0)?.optString("lang").orEmpty()
                     val stateStr = obj?.optJSONObject("state")?.toString() ?: "{}"
                     mainHandler.post {
+                        if (gen != inputGen.get()) return@post
+                        if (wasEmpty && pendingI.isNotEmpty() && topLang.equals("English", ignoreCase = true)) {
+                            val ic = currentInputConnection
+                            val before = runCatching {
+                                ic?.getTextBeforeCursor(pendingI.length, 0)?.toString()
+                            }.getOrNull()
+                            if (ic != null && before == pendingI) {
+                                val repl = if (prefs.glideAutoSpace) "I " else "I"
+                                runCatching {
+                                    ic.beginBatchEdit()
+                                    ic.deleteSurroundingText(pendingI.length, 0)
+                                    ic.commitText(repl, 1)
+                                    ic.endBatchEdit()
+                                }
+                            }
+                        }
                         applyStateJson(stateStr, gen)
                         scheduleRefineIfNeeded()
                     }
@@ -305,8 +339,8 @@ class ToraHimeImeService : InputMethodService() {
         emojiSymbolPanel = EmojiSymbolPanelView(this).apply {
             frequentStore = FrequentSymbolStore(prefs)
             isIncognitoProvider = { prefs.incognitoMode }
-            onInsertText = { txt ->
-                if (isComposingActive()) {
+            onInsertText = { catId, txt ->
+                if (catId == "symbols" || catId == "numbers" || isComposingActive()) {
                     dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(txt) }, scheduleRefine = true)
                 } else {
                     clearPostCommitUndo()
@@ -381,15 +415,19 @@ class ToraHimeImeService : InputMethodService() {
         val userDict = prefs.userDictTsv
         val symWidth = prefs.symbolWidthConfigJson
         val typoJson = prefs.typoProfileJson
+        val glideCfg = prefs.glideConfigJson()
         val bestMitsumeDir = modelManager.findBestMitsumeDir()
+        val teFile = modelManager.findTorahimeEngineGguf()
         safeExec {
             val liteDict = modelManager.ensureBundledLiteLexicon()
             if (ToraHimeNative.ensureLoaded()) {
                 ToraHimeNative.setMode(mode.wireName)
                 ToraHimeNative.setIncognito(incog)
+                ToraHimeNative.setGlideConfigJson(glideCfg)
                 if (!userDict.isNullOrEmpty()) {
                     ToraHimeNative.setUserDictTsv(userDict)
                 }
+                addonDictionaryManager.syncToNative()
                 if (!symWidth.isNullOrEmpty()) {
                     ToraHimeNative.setSymbolWidthConfigJson(symWidth)
                 }
@@ -405,6 +443,9 @@ class ToraHimeImeService : InputMethodService() {
                     } else if (liteDict != null) {
                         ToraHimeNative.loadLexicon(liteDict.absolutePath)
                     }
+                }
+                if (status?.optBoolean("torahime_engine_loaded", false) != true && teFile != null) {
+                    ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, true)
                 }
             }
         }
@@ -547,13 +588,16 @@ class ToraHimeImeService : InputMethodService() {
     private fun clearPostCommitUndo() {
         hasUndoableCommit = false
         lastCommittedText = ""
+        lastCommittedStandaloneIText = ""
         lastSweepDeleted = ""
         lastSweepDir = null
     }
 
     private fun refreshBar() {
         if (::barView.isInitialized) {
-            barView.updateState(currentState, shouldShowBarUndo(), activeKeyboardMode == PanelMode.TWELVE_KEY_EN)
+            val isEnBar = activeKeyboardMode == PanelMode.TWELVE_KEY_EN ||
+                (activeKeyboardMode == PanelMode.QWERTY && prefs.qwertyGlobeSwitchesLang && qwertyEnglishMode)
+            barView.updateState(currentState, shouldShowBarUndo(), isEnBar)
         }
     }
 
@@ -598,10 +642,12 @@ class ToraHimeImeService : InputMethodService() {
     private fun initEngineAsync() {
         val mDir = modelManager.findBestMitsumeDir()
         val ngFile = modelManager.findNagamochiGguf()
+        val teFile = modelManager.findTorahimeEngineGguf()
         val dist = distortionProfileStore.getActiveProfile().distortionJson
         val userDict = prefs.userDictTsv
         val symWidth = prefs.symbolWidthConfigJson
         val typoJson = prefs.typoProfileJson
+        val glideCfg = prefs.glideConfigJson()
         val l12 = prefs.load12KeyLayoutJson()
         val lq = prefs.loadQwertyLayoutJson()
         val mode = prefs.engineMode
@@ -620,18 +666,23 @@ class ToraHimeImeService : InputMethodService() {
             if (!userDict.isNullOrEmpty()) {
                 ToraHimeNative.setUserDictTsv(userDict)
             }
+            addonDictionaryManager.syncToNative()
             if (!symWidth.isNullOrEmpty()) {
                 ToraHimeNative.setSymbolWidthConfigJson(symWidth)
             }
             if (!typoJson.isNullOrEmpty()) {
                 ToraHimeNative.setTypoProfileJson(typoJson)
             }
+            ToraHimeNative.setGlideConfigJson(glideCfg)
             ToraHimeNative.setMode(mode.wireName)
             ToraHimeNative.setIncognito(incog)
             if (mDir != null) {
                 ToraHimeNative.loadMitsume(mDir.absolutePath)
             } else if (liteDict != null) {
                 ToraHimeNative.loadLexicon(liteDict.absolutePath)
+            }
+            if (teFile != null) {
+                ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, true)
             }
             if (ngFile != null) {
                 ToraHimeNative.loadNagamochiGguf(ngFile.absolutePath, true)
@@ -657,8 +708,12 @@ class ToraHimeImeService : InputMethodService() {
 
         flick12KeyView.showWarpedOverlay = prefs.showWarpedKeycaps
         apply12KeyLayoutForMode()
+        qwertyGlideView.qwertyGlobeSwitchesLang = prefs.qwertyGlobeSwitchesLang
+        qwertyGlideView.isEnglishInputMode = qwertyEnglishMode
         if (sq != null) {
             qwertyGlideView.setLayout(sq)
+        } else {
+            qwertyGlideView.invalidate()
         }
         val dist = distortionProfileStore.getActiveProfile().distortionJson
         safeExec {
@@ -695,11 +750,17 @@ class ToraHimeImeService : InputMethodService() {
         }
         currentPanel = mode
         if (mode == PanelMode.TWELVE_KEY_JA || mode == PanelMode.TWELVE_KEY_EN) {
+            if (::qwertyGlideView.isInitialized) {
+                qwertyGlideView.resetSymbolPage()
+            }
             lastTwelveKeyMode = mode
             activeKeyboardMode = mode
             apply12KeyLayoutForMode()
         } else if (mode == PanelMode.QWERTY) {
             activeKeyboardMode = mode
+            qwertyGlideView.qwertyGlobeSwitchesLang = prefs.qwertyGlobeSwitchesLang
+            qwertyGlideView.isEnglishInputMode = qwertyEnglishMode
+            qwertyGlideView.invalidate()
             refreshBar()
         }
         flick12KeyView.visibility =
@@ -812,7 +873,7 @@ class ToraHimeImeService : InputMethodService() {
         if (rLen == 1 && currentState.displayText == currentState.reading) return
         val delayMs = when (prefs.engineMode) {
             EngineMode.MITSUME_ONLY -> 130L
-            EngineMode.HYBRID, EngineMode.NAGAMOCHI_ONLY -> 150L
+            EngineMode.HYBRID, EngineMode.NAGAMOCHI_ONLY, EngineMode.TORAHIME_ENGINE_ONLY -> 150L
             EngineMode.LEXICON_ONLY -> return
         }
         mainHandler.postDelayed(refineRunnable, delayMs)
@@ -859,6 +920,11 @@ class ToraHimeImeService : InputMethodService() {
 
     private fun handleAction(action: KeyAction) {
         when (action.type) {
+            "symbol_text" -> {
+                val raw = action.value.orEmpty()
+                if (raw.isEmpty()) return
+                dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(raw) }, scheduleRefine = true)
+            }
             "text" -> {
                 val raw = action.value.orEmpty()
                 if (raw.isEmpty()) return
@@ -878,6 +944,11 @@ class ToraHimeImeService : InputMethodService() {
                     }
                     return
                 }
+                if (currentPanel == PanelMode.QWERTY && qwertyEnglishMode && !isComposingActive() && (raw == "," || raw == ".")) {
+                    clearPostCommitUndo()
+                    runCatching { currentInputConnection?.commitText(raw, 1) }
+                    return
+                }
                 val stateName = if (isComposingActive()) "composing" else "pre_composition"
                 val v = applyWidthIfNeeded(raw, stateName)
                 dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(v) }, scheduleRefine = true)
@@ -885,6 +956,15 @@ class ToraHimeImeService : InputMethodService() {
             "romaji" -> {
                 val v = action.value.orEmpty()
                 if (v.isEmpty()) return
+                if (currentPanel == PanelMode.QWERTY && qwertyEnglishMode) {
+                    if (isComposingActive()) {
+                        dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(v) }, scheduleRefine = true)
+                    } else {
+                        clearPostCommitUndo()
+                        runCatching { currentInputConnection?.commitText(v, 1) }
+                    }
+                    return
+                }
                 dispatchCoalescedEdit({ ToraHimeNative.appendRomajiOnly(v) }, scheduleRefine = true)
             }
             "modifier_cycle" -> {
@@ -901,13 +981,14 @@ class ToraHimeImeService : InputMethodService() {
             }
             "space" -> {
                 val spState = when {
-                    currentPanel == PanelMode.TWELVE_KEY_EN -> "english"
+                    currentPanel == PanelMode.TWELVE_KEY_EN ||
+                        (currentPanel == PanelMode.QWERTY && qwertyEnglishMode) -> "english"
                     isComposingActive() -> "composing"
                     else -> "pre_composition"
                 }
                 val sp = applyWidthIfNeeded(" ", spState)
                 if (isComposingActive()) {
-                    commitCurrent { runCatching { currentInputConnection?.commitText(sp, 1) } }
+                    commitCurrent(trailingText = sp)
                 } else {
                     clearPostCommitUndo()
                     runCatching { currentInputConnection?.commitText(sp, 1) }
@@ -951,10 +1032,20 @@ class ToraHimeImeService : InputMethodService() {
                 when (activeKeyboardMode) {
                     PanelMode.TWELVE_KEY_JA -> showPanel(PanelMode.TWELVE_KEY_EN)
                     PanelMode.TWELVE_KEY_EN -> showPanel(PanelMode.TWELVE_KEY_JA)
+                    PanelMode.QWERTY -> {
+                        if (prefs.qwertyGlobeSwitchesLang) {
+                            qwertyEnglishMode = !qwertyEnglishMode
+                            qwertyGlideView.isEnglishInputMode = qwertyEnglishMode
+                            qwertyGlideView.invalidate()
+                            refreshBar()
+                        } else {
+                            showPanel(lastTwelveKeyMode)
+                        }
+                    }
                     else -> showPanel(lastTwelveKeyMode)
                 }
             }
-            "open_symbols" -> showPanel(PanelMode.SYMBOLS)
+            "open_symbols", "open_symbols_panel" -> showPanel(PanelMode.SYMBOLS)
             "open_emoji" -> showPanel(PanelMode.EMOJI)
             "custom_command" -> {
                 when (action.value) {
@@ -1007,6 +1098,7 @@ class ToraHimeImeService : InputMethodService() {
                     if (json.isEmpty()) {
                         hasUndoableCommit = false
                         lastCommittedText = ""
+                        lastCommittedStandaloneIText = ""
                         refreshBar()
                         return@post
                     }
@@ -1021,6 +1113,7 @@ class ToraHimeImeService : InputMethodService() {
                         }
                         hasUndoableCommit = false
                         lastCommittedText = ""
+                        lastCommittedStandaloneIText = ""
                         refreshBar()
                         return@post
                     }
@@ -1028,11 +1121,13 @@ class ToraHimeImeService : InputMethodService() {
                     if (st.displayText.isEmpty()) {
                         hasUndoableCommit = false
                         lastCommittedText = ""
+                        lastCommittedStandaloneIText = ""
                         refreshBar()
                         return@post
                     }
                     hasUndoableCommit = false
                     lastCommittedText = ""
+                    lastCommittedStandaloneIText = ""
                     currentState = st
                     hasPendingComposing = true
                     val targetCursor = st.cursorDisplayPos.coerceIn(0, st.displayText.length)
@@ -1143,7 +1238,7 @@ class ToraHimeImeService : InputMethodService() {
         }
     }
 
-    private fun commitCurrent(after: (() -> Unit)? = null) {
+    private fun commitCurrent(trailingText: String = "", after: (() -> Unit)? = null) {
         mainHandler.removeCallbacks(refineRunnable)
         val gen = bumpInputGen()
         candidatePopup.dismiss()
@@ -1165,12 +1260,26 @@ class ToraHimeImeService : InputMethodService() {
                 lastSetComposingCursor = -1
                 lastComposingStart = -1
                 val ic = currentInputConnection
+                val fullText = committed + trailingText
                 if (committed.isNotEmpty()) {
-                    runCatching { ic?.commitText(committed, 1) }
+                    runCatching { ic?.commitText(fullText, 1) }
                     hasUndoableCommit = true
-                    lastCommittedText = committed
+                    lastCommittedText = fullText
+                    lastCommittedStandaloneIText = if (
+                        committed == "い" &&
+                        (trailingText.isEmpty() || trailingText == " " || trailingText == "　")
+                    ) {
+                        fullText
+                    } else {
+                        ""
+                    }
                     lastSweepDeleted = ""
                     lastSweepDir = null
+                } else if (trailingText.isNotEmpty()) {
+                    runCatching { ic?.commitText(trailingText, 1) }
+                    hasUndoableCommit = false
+                    lastCommittedText = ""
+                    lastCommittedStandaloneIText = ""
                 } else {
                     runCatching { ic?.finishComposingText() }
                 }

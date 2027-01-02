@@ -1,14 +1,15 @@
 package icu.ejapon.torahime.model
 
 enum class EngineMode(val wireName: String, val displayLabel: String) {
-    HYBRID("hybrid", "Hybrid（推奨：高速＋文脈・履歴）"),
+    TORAHIME_ENGINE_ONLY("torahime_engine_only", "torahime-engine のみ（推奨・デフォルト）"),
+    HYBRID("hybrid", "Hybrid（Mitsume＋Nagamochi）"),
     MITSUME_ONLY("mitsume_only", "Mitsume のみ（超高速）"),
     NAGAMOCHI_ONLY("nagamochi_only", "Nagamochi のみ（RWKV-7 文脈重視）"),
     LEXICON_ONLY("lexicon_only", "辞書のみ（軽量フォールバック）");
 
     companion object {
         fun fromWire(value: String): EngineMode =
-            entries.firstOrNull { it.wireName == value } ?: HYBRID
+            entries.firstOrNull { it.wireName == value } ?: TORAHIME_ENGINE_ONLY
     }
 }
 

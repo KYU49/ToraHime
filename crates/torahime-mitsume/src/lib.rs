@@ -17,10 +17,10 @@ use torahime_tensor::{SafetensorsFile, ScratchArena, TensorError, ThreadPool};
 pub use charlm::MitsumeCharLm;
 pub use config::{ModelConfig, Vocab};
 pub use crf::{kbest_paths, lexicon_kbest, marginals_with_temp, span_candidates, BoundaryConstraints};
-pub use dict::{builtin_fallback_dict, Dictionary, UserDictEntry, UserLexicon};
+pub use dict::{builtin_fallback_dict, AddonLexicon, Dictionary, UserDictEntry, UserLexicon};
 pub use lattice::{
-    build_lattice, effective_lexicon_cost, ensure_merged_span_edges, hira_to_kata, kata_to_hira,
-    Edge, KIND_PASS,
+    build_lattice, build_lattice_with_addons, effective_lexicon_cost, ensure_merged_span_edges,
+    hira_to_kata, kata_to_hira, Edge, KIND_PASS,
 };
 pub use pruner::MitsumePruner;
 
@@ -68,6 +68,7 @@ pub struct MitsumeEngine {
     pub vocab: Option<Vocab>,
     pub dict: Dictionary,
     pub user_lexicon: UserLexicon,
+    pub addon_lexicon: AddonLexicon,
     pruner: Option<MitsumePruner>,
     lm_fwd: Option<MitsumeCharLm>,
     lm_rev: Option<MitsumeCharLm>,
@@ -83,6 +84,7 @@ impl MitsumeEngine {
             vocab: None,
             dict: builtin_fallback_dict(),
             user_lexicon: UserLexicon::default(),
+            addon_lexicon: AddonLexicon::default(),
             pruner: None,
             lm_fwd: None,
             lm_rev: None,
@@ -143,6 +145,7 @@ impl MitsumeEngine {
             vocab: Some(vocab),
             dict,
             user_lexicon: UserLexicon::default(),
+            addon_lexicon: AddonLexicon::default(),
             pruner: Some(pruner),
             lm_fwd,
             lm_rev,
@@ -215,7 +218,7 @@ impl MitsumeEngine {
         cancel: Option<&AtomicBool>,
     ) -> Option<MitsumeConversion> {
         let start = Instant::now();
-        let (mut edges, n) = build_lattice(reading, &self.dict, &self.user_lexicon);
+        let (mut edges, n) = build_lattice_with_addons(reading, &self.dict, &self.user_lexicon, &self.addon_lexicon);
         ensure_merged_span_edges(reading, &mut edges, constraints);
         if n == 0 || edges.is_empty() {
             return Some(MitsumeConversion {
@@ -363,7 +366,7 @@ impl MitsumeEngine {
 
     /// Lists ranked alternate candidates for a specific reading span `[start, end)`.
     pub fn candidates_for_span(&self, reading: &str, start: usize, end: usize) -> Vec<(String, f32)> {
-        let (edges, _) = build_lattice(reading, &self.dict, &self.user_lexicon);
+        let (edges, _) = build_lattice_with_addons(reading, &self.dict, &self.user_lexicon, &self.addon_lexicon);
         let span_len = end.saturating_sub(start);
         let span_r: String = reading.chars().skip(start).take(span_len).collect();
         let mut cands = span_candidates(&edges, None, start, end);
@@ -503,6 +506,39 @@ impl MitsumeEngine {
                 cands.sort_by(|a, b| b.1.total_cmp(&a.1));
             }
         }
+        // Inject opposite half/full-width variants for symbols, numbers, brackets, and Latin runs
+        // (strictly leaving prolonged sound mark `ー` U+30FC untouched).
+        let is_width_toggleable_span = !span_r.is_empty()
+            && span_r != "ー"
+            && span_r.chars().all(|c| {
+                c == 'ー'
+                    || c.is_ascii_graphic()
+                    || c == ' '
+                    || ('\u{FF01}'..='\u{FF5E}').contains(&c)
+                    || matches!(c, '〜' | '～' | '−' | '　')
+            });
+        let hw = symbols::to_halfwidth_str(&span_r);
+        let fw = symbols::to_fullwidth_str(&span_r);
+        for (idx, variant) in [hw, fw].into_iter().enumerate() {
+            if variant != span_r
+                && !variant.is_empty()
+                && !self.user_lexicon.is_suppressed(&span_r, &variant)
+            {
+                if is_width_toggleable_span {
+                    if !cands.iter().any(|(s, _)| s == &variant) {
+                        let insert_pos = if cands.first().map_or(false, |(s, _)| s == &span_r) {
+                            1.min(cands.len())
+                        } else {
+                            0
+                        };
+                        cands.insert(insert_pos, (variant, -0.05 - idx as f32 * 0.03));
+                    }
+                } else if !cands.iter().any(|(s, _)| s == &variant) {
+                    cands.push((variant, -4.5 - idx as f32 * 0.05));
+                }
+            }
+        }
+
         cands.retain(|(s, _)| !self.user_lexicon.is_suppressed(&span_r, s));
         if !cands.iter().any(|(s, _)| s == &span_r) && !self.user_lexicon.is_suppressed(&span_r, &span_r) {
             cands.push((span_r.clone(), -5.0));
@@ -514,8 +550,85 @@ impl MitsumeEngine {
         {
             cands.push((kata, -6.0));
         }
+        prioritize_katakana_over_english(&span_r, &mut cands);
         cands
     }
+}
+
+/// Returns true if `reading` consists solely of Japanese hiragana, katakana, or `ー`.
+pub fn is_kana_reading_str(reading: &str) -> bool {
+    !reading.is_empty()
+        && reading.chars().all(|c| {
+            ('\u{3041}'..='\u{309F}').contains(&c)
+                || ('\u{30A1}'..='\u{30FA}').contains(&c)
+                || c == 'ー'
+        })
+}
+
+fn is_katakana_cand(s: &str) -> bool {
+    let mut has_kata = false;
+    for c in s.chars() {
+        if ('\u{30A1}'..='\u{30FA}').contains(&c) {
+            has_kata = true;
+        } else if !matches!(c, 'ー' | '・' | 'ヴ' | 'ヵ' | 'ヶ') {
+            return false;
+        }
+    }
+    has_kata
+}
+
+fn is_english_cand(s: &str) -> bool {
+    let mut has_alpha = false;
+    for c in s.chars() {
+        if c.is_ascii_alphabetic() {
+            has_alpha = true;
+        } else if !c.is_ascii_digit()
+            && !matches!(c, '-' | '\'' | '.' | '_' | ' ' | '&' | '+' | '#' | '/')
+        {
+            return false;
+        }
+    }
+    has_alpha
+}
+
+/// Stably moves Katakana candidates ahead of the first ASCII English candidate for kana readings,
+/// while preserving Kanji / user-dict entries above both and leaving ASCII-typed input untouched.
+pub fn prioritize_katakana_over_english(reading: &str, cands: &mut Vec<(String, f32)>) {
+    if !is_kana_reading_str(reading) {
+        return;
+    }
+    let Some(first_en_idx) = cands.iter().position(|(s, _)| is_english_cand(s)) else {
+        return;
+    };
+    let has_kata_after = cands[first_en_idx + 1..]
+        .iter()
+        .any(|(s, _)| is_katakana_cand(s));
+    if !has_kata_after {
+        return;
+    }
+    let anchor_score = cands[first_en_idx].1;
+    let mut before = Vec::with_capacity(cands.len());
+    let mut moved_kata = Vec::new();
+    let mut after = Vec::new();
+    for (i, item) in cands.drain(..).enumerate() {
+        if i < first_en_idx {
+            before.push(item);
+        } else if is_katakana_cand(&item.0) {
+            moved_kata.push(item);
+        } else {
+            after.push(item);
+        }
+    }
+    let k_cnt = moved_kata.len();
+    for (k, (_, sc)) in moved_kata.iter_mut().enumerate() {
+        let boosted = anchor_score + 0.05 + (k_cnt - k) as f32 * 0.005;
+        if *sc < boosted {
+            *sc = boosted;
+        }
+    }
+    cands.extend(before);
+    cands.extend(moved_kata);
+    cands.extend(after);
 }
 
 #[cfg(test)]
@@ -595,6 +708,62 @@ mod tests {
         assert_eq!(close_p[0].0, "）");
         assert!(close_p.iter().any(|(s, _)| s == "」"));
         assert!(close_p.iter().any(|(s, _)| s == ")"));
+
+        let pair_p = eng.candidates_for_span("（）", 0, 2);
+        assert!(pair_p.iter().any(|(s, _)| s == "()"), "missing () in {pair_p:?}");
+
+        let num_hw = eng.candidates_for_span("123", 0, 3);
+        assert!(num_hw.iter().any(|(s, _)| s == "１２３"), "missing １２３ in {num_hw:?}");
+        let num_fw = eng.candidates_for_span("１２３", 0, 3);
+        assert!(num_fw.iter().any(|(s, _)| s == "123"), "missing 123 in {num_fw:?}");
+
+        assert_eq!(symbols::to_halfwidth_str("ー"), "ー");
+        assert_eq!(symbols::to_fullwidth_str("ー"), "ー");
+    }
+
+    #[test]
+    fn test_bracket_isolation_in_lattice() {
+        let mut eng = MitsumeEngine::fallback_only();
+        eng.dict = Dictionary::build_simple(&[
+            ("（）", &[("（）", 100)]),
+            ("こんにちは", &[("こんにちは", 1200)]),
+        ]);
+        let r1 = eng.convert("（こんにちは）", "", "", &BoundaryConstraints::default(), 1);
+        let segs1: Vec<&str> = r1.candidates[0].segments.iter().map(|s| s.surface.as_str()).collect();
+        assert_eq!(segs1, vec!["（", "こんにちは", "）"]);
+
+        let r2 = eng.convert("（）", "", "", &BoundaryConstraints::default(), 1);
+        let segs2: Vec<&str> = r2.candidates[0].segments.iter().map(|s| s.surface.as_str()).collect();
+        assert_eq!(segs2, vec!["（", "）"]);
+    }
+
+    #[test]
+    fn test_katakana_prioritized_over_english_and_addon_lexicon() {
+        let mut eng = MitsumeEngine::fallback_only();
+        eng.dict = Dictionary::build_simple(&[
+            ("すわいぷ", &[("Swype", 1200), ("スワイプ", 1800)]),
+            ("きょう", &[("今日", 1500), ("京", 4200)]),
+        ]);
+        let cands_sw = eng.candidates_for_span("すわいぷ", 0, 4);
+        let pos_kata = cands_sw.iter().position(|(s, _)| s == "スワイプ").unwrap();
+        let pos_en = cands_sw.iter().position(|(s, _)| s == "Swype").unwrap();
+        assert!(pos_kata < pos_en, "expected スワイプ before Swype: {cands_sw:?}");
+
+        let cands_ky = eng.candidates_for_span("きょう", 0, 3);
+        assert_eq!(cands_ky[0].0, "今日");
+
+        // Add-on lexicon lookup + suppression interaction.
+        eng.addon_lexicon.load_tsv_str("# test\nぴかちゅう\tPikachu\tアルファベット\tgen\nぴかちゅう\tピカチュウ\t固有名詞\tnico-pixiv\n");
+        let conv = eng.convert("ぴかちゅう", "", "", &BoundaryConstraints::default(), 1);
+        assert_eq!(conv.candidates[0].text, "ピカチュウ");
+        let cands_pk = eng.candidates_for_span("ぴかちゅう", 0, 5);
+        let pk_kata = cands_pk.iter().position(|(s, _)| s == "ピカチュウ").unwrap();
+        let pk_en = cands_pk.iter().position(|(s, _)| s == "Pikachu").unwrap();
+        assert!(pk_kata < pk_en, "expected ピカチュウ before Pikachu: {cands_pk:?}");
+
+        eng.user_lexicon.import_mozc_tsv("ぴかちゅう\tピカチュウ\t抑制単語\n");
+        let cands_supp = eng.candidates_for_span("ぴかちゅう", 0, 5);
+        assert!(!cands_supp.iter().any(|(s, _)| s == "ピカチュウ"));
     }
 
     #[test]

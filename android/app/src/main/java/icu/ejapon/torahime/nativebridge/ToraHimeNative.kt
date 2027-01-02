@@ -32,6 +32,7 @@ object ToraHimeNative {
     external fun loadMitsume(dir: String): Boolean
     external fun loadLexicon(path: String): Boolean
     external fun loadNagamochiGguf(path: String, repackQ8: Boolean): Boolean
+    external fun loadTorahimeEngineGguf(path: String, repackQ8: Boolean): Boolean
     external fun loadNagamochiSafetensors(dir: String): Boolean
     external fun getStatusJson(): String
 
@@ -79,9 +80,13 @@ object ToraHimeNative {
     external fun getDistortionPolygonsJson(gridW: Int, gridH: Int): String
     external fun fitDistortionFromStrokesJson(strokesJson: String): String
     external fun decodeGlideJson(pointsJson: String): String
+    external fun decodeGlideWithOptionsJson(pointsJson: String, preferEnglish: Boolean, forceCapitalize: Boolean): String
+    external fun setGlideConfigJson(json: String): Boolean
+    external fun getGlideConfigJson(): String
 
     external fun setUserDictTsv(tsv: String): Int
     external fun getUserDictTsv(): String
+    external fun setAddonDictFiles(pathsNewline: String): Int
     external fun setSymbolWidthConfigJson(json: String): Boolean
     external fun getSymbolWidthConfigJson(): String
     external fun applySymbolWidth(text: String, state: String): String

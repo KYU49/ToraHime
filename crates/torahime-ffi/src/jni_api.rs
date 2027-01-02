@@ -143,6 +143,8 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getS
             "mitsume_dict_loaded": eng.is_mitsume_dict_loaded(),
             "mitsume_dict_readings": eng.mitsume.dict.reading_count,
             "nagamochi_loaded": eng.is_nagamochi_loaded(),
+            "torahime_engine_loaded": eng.is_torahime_engine_loaded(),
+            "addon_dict_entries": eng.mitsume.addon_lexicon.entry_count(),
             "adaptive_12key": adaptive,
         })
         .to_string()
@@ -858,5 +860,99 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getT
 ) -> jstring {
     let out = with_engine("{}".to_string(), |eng| eng.typo_learner.to_json());
     jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_loadTorahimeEngineGguf(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+    repack_q8: jboolean,
+) -> jboolean {
+    let p = jstr_in(&mut env, &path);
+    with_engine(JNI_FALSE, |eng| {
+        if eng
+            .load_torahime_engine_gguf(Path::new(&p), repack_q8 != JNI_FALSE, 64, Some(4))
+            .is_ok()
+        {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_decodeGlideWithOptionsJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    points_json: JString,
+    prefer_english: jboolean,
+    force_capitalize: jboolean,
+) -> jstring {
+    let pj = jstr_in(&mut env, &points_json);
+    let Ok(pts) = serde_json::from_str::<Vec<TouchPoint>>(&pj) else {
+        return jstr_out(&mut env, "{}".to_string());
+    };
+    let glide = with_layout_read(Vec::new(), |lay| lay.glide.decode(&pts, 6));
+    let out = with_engine("{}".to_string(), |eng| {
+        eng.apply_glide_candidates_with_options(
+            &glide,
+            prefer_english != JNI_FALSE,
+            force_capitalize != JNI_FALSE,
+        );
+        let state = eng.convert_live_fast();
+        serde_json::json!({
+            "glide_candidates": glide,
+            "state": state,
+        })
+        .to_string()
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setGlideConfigJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    json: JString,
+) -> jboolean {
+    let j = jstr_in(&mut env, &json);
+    with_engine(JNI_FALSE, |eng| {
+        if let Ok(cfg) = serde_json::from_str::<torahime_core::GlideConfig>(&j) {
+            eng.glide_cfg = cfg;
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getGlideConfigJson(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        serde_json::to_string(&eng.glide_cfg).unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setAddonDictFiles(
+    mut env: JNIEnv,
+    _class: JClass,
+    paths_newline: JString,
+) -> jint {
+    let s = jstr_in(&mut env, &paths_newline);
+    let paths: Vec<String> = s
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.to_string())
+        .collect();
+    let refs: Vec<&Path> = paths.iter().map(|p| Path::new(p.as_str())).collect();
+    with_engine(0, |eng| eng.set_addon_dict_files(&refs) as jint)
 }
 

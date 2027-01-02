@@ -152,7 +152,7 @@ class Flick12KeyView(context: Context) : View(context) {
         if (captureOnlyForCalibration) return@Runnable
         val k = activeKey ?: return@Runnable
         val lp = k.longPress ?: return@Runnable
-        if (activeDir == FlickDirection.CENTER || (k.flick == null && k.longPress != null)) {
+        if (activeDir == FlickDirection.CENTER || k.flick == null) {
             longPressFired = true
             performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             petalOverlay?.clear()
