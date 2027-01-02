@@ -21,6 +21,7 @@ data class ModelSpec(
     val isNagamochiGguf: Boolean = false,
     val isTorahimeEngineGguf: Boolean = false,
     val recommended: Boolean = false,
+    val featured: Boolean = false,
     val advanced: Boolean = false
 )
 
@@ -37,25 +38,52 @@ class ModelManager(private val context: Context) {
 
     val availableModels: List<ModelSpec> = listOf(
         ModelSpec(
+            id = "torahime-engine-s8-q4",
+            title = "torahime-engine v1.0 s8 Q4_K_M",
+            roleBadge = "スマホ推奨・標準",
+            description = "8層蒸留のスマホ最適化版（69.4M）。12層比でCPU 1.57倍速・容量-40%・ローマ字/12キー打ち間違い耐性が大幅向上。単体で文脈理解・自動文節区切り・修正履歴RAG・追加辞書注入に対応。",
+            sizeHint = "約45.5 MB",
+            licenseNote = "Apache-2.0 / tokenizer CC BY-SA 4.0 (KYU49/torahime-engine)",
+            repo = "KYU49/torahime-engine",
+            files = listOf("torahime_engine_s8_q4_k_m.gguf"),
+            downloadBaseUrl = "https://github.com/KYU49/torahime-engine/releases/download/v1.0.0",
+            isTorahimeEngineGguf = true,
+            recommended = true,
+            featured = true
+        ),
+        ModelSpec(
+            id = "torahime-engine-t12-q3",
+            title = "torahime-engine v1.0 t12 Q3_K_M (imatrix)",
+            roleBadge = "精度優先・打ち間違い強化",
+            description = "12層（99.6M）のまま打ち間違い耐性を強化したQ3_K_M + imatrix版（全体Exact 68.46%）。やや大きめですが変換精度と打ち間違い補正の両立を重視する場合におすすめです。",
+            sizeHint = "約53.7 MB",
+            licenseNote = "Apache-2.0 / tokenizer CC BY-SA 4.0 (KYU49/torahime-engine)",
+            repo = "KYU49/torahime-engine",
+            files = listOf("torahime_engine_t12_q3_k_m_imatrix.gguf"),
+            downloadBaseUrl = "https://github.com/KYU49/torahime-engine/releases/download/v1.0.0",
+            isTorahimeEngineGguf = true,
+            featured = true
+        ),
+        ModelSpec(
             id = "torahime-engine-q5",
             title = "torahime-engine v1.0 Q5_K_M",
-            roleBadge = "おすすめ・標準エンジン",
-            description = "寅姫専用の独自最適化RWKV-7かな漢字変換モデル（99.6M）。単体で文脈理解・自動文節区切り・修正履歴RAGに対応し、ユーザー辞書／追加辞書の語彙もプロンプト注入できます。",
-            sizeHint = "約76 MB",
-            licenseNote = "AGPL-3.0 (KYU49/torahime-engine)",
+            roleBadge = "12層基準版",
+            description = "打ち間違い強化前の12層基準版（99.6M、ふつうの文の精度重視・F16比-0.43pt）。",
+            sizeHint = "約75.7 MB",
+            licenseNote = "Apache-2.0 / tokenizer CC BY-SA 4.0 (KYU49/torahime-engine)",
             repo = "KYU49/torahime-engine",
             files = listOf("torahime_engine_q5_k_m.gguf"),
             downloadBaseUrl = "https://github.com/KYU49/torahime-engine/releases/download/v1.0.0",
             isTorahimeEngineGguf = true,
-            recommended = true
+            advanced = true
         ),
         ModelSpec(
             id = "torahime-engine-q4",
             title = "torahime-engine v1.0 Q4_K_M",
-            roleBadge = "超軽量・低メモリ向け",
-            description = "Q5_K_Mよりさらに省容量・省メモリな4bit量子化版。端末の空きメモリが少ない場合や速度優先のときに選択してください。",
-            sizeHint = "約65 MB",
-            licenseNote = "AGPL-3.0 (KYU49/torahime-engine)",
+            roleBadge = "12層軽量版",
+            description = "12層基準版の4bit量子化版（99.6M）。Q5_K_Mより省メモリな互換版です。",
+            sizeHint = "約65.0 MB",
+            licenseNote = "Apache-2.0 / tokenizer CC BY-SA 4.0 (KYU49/torahime-engine)",
             repo = "KYU49/torahime-engine",
             files = listOf("torahime_engine_q4_k_m.gguf"),
             downloadBaseUrl = "https://github.com/KYU49/torahime-engine/releases/download/v1.0.0",
@@ -99,6 +127,8 @@ class ModelManager(private val context: Context) {
     )
 
     fun recommendedModels(): List<ModelSpec> = availableModels.filter { it.recommended }
+
+    fun featuredModels(): List<ModelSpec> = availableModels.filter { it.featured || it.recommended }
 
     fun advancedModels(): List<ModelSpec> = availableModels.filter { it.advanced }
 
@@ -171,8 +201,9 @@ class ModelManager(private val context: Context) {
             File(modelDir(spec), "model.safetensors").let { it.exists() && it.length() > 1024 }
     }
 
-    fun isRecommendedReady(): Boolean =
-        recommendedModels().all { isDownloaded(it) } || findTorahimeEngineGguf() != null
+    fun isRecommendedReady(): Boolean = findTorahimeEngineGguf() != null
+
+    fun isDefaultRecommendedDownloaded(): Boolean = recommendedModels().all { isDownloaded(it) }
 
     fun modelDir(spec: ModelSpec): File = File(modelsRoot, spec.id)
 
@@ -191,14 +222,25 @@ class ModelManager(private val context: Context) {
         return null
     }
 
-    fun findTorahimeEngineGguf(): File? {
-        for (id in listOf("torahime-engine-q5", "torahime-engine-q4")) {
+    fun findActiveTorahimeEngineSpec(preferredId: String? = null): ModelSpec? {
+        if (!preferredId.isNullOrBlank()) {
+            val prefSpec = availableModels.firstOrNull { it.id == preferredId && it.isTorahimeEngineGguf }
+            if (prefSpec != null && isDownloaded(prefSpec)) {
+                return prefSpec
+            }
+        }
+        for (id in listOf("torahime-engine-s8-q4", "torahime-engine-t12-q3", "torahime-engine-q5", "torahime-engine-q4")) {
             val spec = availableModels.firstOrNull { it.id == id } ?: continue
             if (isDownloaded(spec)) {
-                return File(modelDir(spec), spec.files.first())
+                return spec
             }
         }
         return null
+    }
+
+    fun findTorahimeEngineGguf(preferredId: String? = null): File? {
+        val spec = findActiveTorahimeEngineSpec(preferredId) ?: return null
+        return File(modelDir(spec), spec.files.first())
     }
 
     fun findNagamochiGguf(): File? {
@@ -271,7 +313,11 @@ class ModelManager(private val context: Context) {
         private const val MIN_LITE_BYTES = 100_000L
         private const val MIN_LEGACY_BYTES = 1_000_000L
 
-        internal fun openWithRedirects(initialUrl: String, maxRedirects: Int = 6): HttpURLConnection {
+        internal fun openWithRedirects(
+            initialUrl: String,
+            maxRedirects: Int = 6,
+            extraHeaders: Map<String, String> = emptyMap()
+        ): HttpURLConnection {
             var currentUrl = URL(initialUrl)
             repeat(maxRedirects + 1) { hop ->
                 val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
@@ -279,6 +325,9 @@ class ModelManager(private val context: Context) {
                     connectTimeout = 20_000
                     readTimeout = 60_000
                     setRequestProperty("User-Agent", "ToraHime-Android/0.1")
+                    for ((k, v) in extraHeaders) {
+                        if (v.isNotBlank()) setRequestProperty(k, v)
+                    }
                 }
                 conn.connect()
                 val code = conn.responseCode

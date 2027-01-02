@@ -78,7 +78,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 }
                 if (status?.optBoolean("torahime_engine_loaded", false) != true) {
-                    modelManager.findTorahimeEngineGguf()?.let { teFile ->
+                    modelManager.findTorahimeEngineGguf(prefs.activeTorahimeEngineModelId)?.let { teFile ->
                         ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, true)
                     }
                 }
@@ -147,7 +147,7 @@ class SettingsActivity : AppCompatActivity() {
         val (msg, bg, fg) = when {
             !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
             !selected -> Triple("あと2ステップ：「キーボードを切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
-            !modelsReady -> Triple("軽量辞書は内蔵済みです！下のtorahime-engine（約76 MB）を入れると標準AI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
+            !modelsReady -> Triple("軽量辞書は内蔵済みです！下のtorahime-engineスマホ推奨版（約45.5 MB）を入れると標準AI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
             else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
         }
         statusBanner.text = msg
@@ -190,10 +190,10 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun addRecommendedModelsCard(parent: LinearLayout) {
         val card = makeCard("2. AI変換モデル（迷ったらtorahime-engine）")
-        card.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。まずは標準エンジン「torahime-engine v1.0 Q5_K_M（約76 MB）」を入れれば、文脈理解・自動文節区切り・修正履歴RAGがすべて使えます。Hybrid/Mitsume/Nagamochiモード用のモデルは下の折りたたみにあります。"))
+        card.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。スマホ標準は高速＆打ち間違い強化の「s8 Q4_K_M（約45.5 MB）」、精度優先なら「t12 Q3_K_M imatrix（約53.7 MB）」がおすすめです。12層基準版（Q5/Q4）やHybrid/Mitsume/Nagamochi用モデルは下の折りたたみにあります。"))
 
         bundleBtn = Button(this).apply {
-            text = "おすすめモデルをダウンロード（約76 MB）"
+            text = "スマホ推奨モデルをダウンロード（約45.5 MB）"
             setOnClickListener { downloadRecommendedBundle() }
         }
         bundleStatus = TextView(this).apply {
@@ -247,9 +247,9 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
-        // Collapsed advanced / alternate model section (Q4 / Mitsume / Nagamochi)
+        // Collapsed advanced / alternate model section (12-layer Q5/Q4 / Mitsume / Nagamochi)
         val advToggle = TextView(this).apply {
-            text = "▶ 上級者向け・代替モデル（Q4 / Mitsume / Nagamochi）"
+            text = "▶ 上級者向け・代替モデル（12層 Q5/Q4 / Mitsume / Nagamochi）"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
@@ -263,9 +263,9 @@ class SettingsActivity : AppCompatActivity() {
             val open = advancedModelHost.visibility != View.VISIBLE
             advancedModelHost.visibility = if (open) View.VISIBLE else View.GONE
             advToggle.text = if (open) {
-                "▼ 上級者向け・代替モデル（Q4 / Mitsume / Nagamochi）"
+                "▼ 上級者向け・代替モデル（12層 Q5/Q4 / Mitsume / Nagamochi）"
             } else {
-                "▶ 上級者向け・代替モデル（Q4 / Mitsume / Nagamochi）"
+                "▶ 上級者向け・代替モデル（12層 Q5/Q4 / Mitsume / Nagamochi）"
             }
         }
         card.addView(advToggle)
@@ -277,15 +277,16 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun refreshModelUi() {
         if (!::modelCardsHost.isInitialized) return
-        val ready = modelManager.isRecommendedReady()
+        val defaultDownloaded = modelManager.isDefaultRecommendedDownloaded()
+        val activeSpec = modelManager.findActiveTorahimeEngineSpec(prefs.activeTorahimeEngineModelId)
 
-        bundleBtn.text = if (ready) {
-            "おすすめモデルを再読み込み"
+        bundleBtn.text = if (defaultDownloaded) {
+            "スマホ推奨モデルを再読み込み"
         } else {
-            "おすすめモデルをダウンロード（約76 MB）"
+            "スマホ推奨モデルをダウンロード（約45.5 MB）"
         }
-        bundleStatus.text = if (ready) {
-            "おすすめモデル：準備完了（torahime-engine）"
+        bundleStatus.text = if (activeSpec != null) {
+            "準備完了：${activeSpec.title}"
         } else {
             "おすすめモデル：未ダウンロード（軽量辞書はアプリ内蔵済み）"
         }
@@ -295,16 +296,16 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         modelCardsHost.removeAllViews()
-        for (spec in modelManager.recommendedModels()) {
-            modelCardsHost.addView(buildModelRow(spec))
+        for (spec in modelManager.featuredModels()) {
+            modelCardsHost.addView(buildModelRow(spec, activeSpec?.id))
         }
         advancedModelHost.removeAllViews()
         for (spec in modelManager.advancedModels()) {
-            advancedModelHost.addView(buildModelRow(spec))
+            advancedModelHost.addView(buildModelRow(spec, activeSpec?.id))
         }
     }
 
-    private fun buildModelRow(spec: ModelSpec): LinearLayout {
+    private fun buildModelRow(spec: ModelSpec, activeTorahimeId: String?): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = EdgeToEdgeHelper.roundedCard(
@@ -337,8 +338,14 @@ class SettingsActivity : AppCompatActivity() {
         box.addView(titleRow)
         box.addView(caption(spec.description))
 
+        val downloaded = modelManager.isDownloaded(spec)
+        val isActive = spec.isTorahimeEngineGguf && downloaded && spec.id == activeTorahimeId
         val status = TextView(this).apply {
-            text = if (modelManager.isDownloaded(spec)) "状態：ダウンロード済み" else "状態：未ダウンロード"
+            text = when {
+                isActive -> "状態：ダウンロード済み（使用中）"
+                downloaded -> "状態：ダウンロード済み"
+                else -> "状態：未ダウンロード"
+            }
             textSize = 12f
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
         }
@@ -348,7 +355,11 @@ class SettingsActivity : AppCompatActivity() {
         }
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val actionBtn = Button(this).apply {
-            text = if (modelManager.isDownloaded(spec)) "読み込み" else "ダウンロード"
+            text = when {
+                isActive -> "再読み込み"
+                downloaded -> "このモデルを使う"
+                else -> "ダウンロード"
+            }
             setOnClickListener {
                 if (modelManager.isDownloaded(spec)) {
                     loadModelIntoNative(spec)
@@ -378,9 +389,12 @@ class SettingsActivity : AppCompatActivity() {
         }
         val delBtn = Button(this).apply {
             text = "削除"
-            isEnabled = modelManager.isDownloaded(spec)
+            isEnabled = downloaded
             setOnClickListener {
                 modelManager.delete(spec)
+                if (prefs.activeTorahimeEngineModelId == spec.id) {
+                    prefs.activeTorahimeEngineModelId = null
+                }
                 refreshModelUi()
                 refreshReadinessBanner()
             }
@@ -401,9 +415,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun downloadRecommendedBundle() {
         val specs = modelManager.recommendedModels()
-        if (modelManager.isRecommendedReady()) {
+        if (modelManager.isDefaultRecommendedDownloaded()) {
             specs.forEach { loadModelIntoNative(it) }
-            toast("おすすめセットを読み込みました")
+            toast("スマホ推奨モデルを読み込みました")
             return
         }
         bundleBtn.isEnabled = false
@@ -436,7 +450,7 @@ class SettingsActivity : AppCompatActivity() {
             bundleBar.visibility = View.GONE
             refreshModelUi()
             refreshReadinessBanner()
-            if (okAll) toast("おすすめセットの準備が完了しました！")
+            if (okAll) toast("スマホ推奨モデルの準備が完了しました！")
         }
     }
 
@@ -452,8 +466,13 @@ class SettingsActivity : AppCompatActivity() {
                 else ->
                     ToraHimeNative.loadMitsume(dir.absolutePath)
             }
+            if (spec.isTorahimeEngineGguf && ok) {
+                prefs.activeTorahimeEngineModelId = spec.id
+            }
             withContext(Dispatchers.Main) {
                 toast(if (ok) "${spec.title} を読み込みました" else "${spec.title} の読み込みに失敗")
+                refreshModelUi()
+                refreshReadinessBanner()
             }
         }
     }
@@ -649,8 +668,8 @@ class SettingsActivity : AppCompatActivity() {
             startActivity(Intent(this, UserDictionaryActivity::class.java))
         })
         card.addView(menuRow(
-            title = "追加辞書（ポケモン・ミーム・固有名詞等）",
-            subtitle = "ダウンロード・ローカル追加・スイッチで有効/無効を切替"
+            title = "追加辞書（ゲーム・ミーム・Wikipedia新語等）",
+            subtitle = "ダウンロード・定期自動更新・ローカル/URL追加・有効/無効切替"
         ) {
             startActivity(Intent(this, AddonDictionaryActivity::class.java))
         })

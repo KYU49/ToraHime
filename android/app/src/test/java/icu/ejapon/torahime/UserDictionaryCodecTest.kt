@@ -83,4 +83,55 @@ class UserDictionaryCodecTest {
         assertEquals("Pikachu", merged[1].surface)
         assertEquals("ミーム", merged[2].surface)
     }
+
+    @Test
+    fun streamConvertFileToMozcTsvMatchesInMemoryParsing() {
+        val tmpDir = kotlin.io.path.createTempDirectory("torahime_codec_test").toFile()
+        try {
+            val outFile = java.io.File(tmpDir, "out.tsv")
+
+            // 1. UTF-8 SKK (jawiki format)
+            val skkUtf8 = ";; okuri-nasi entries.\n" +
+                "とらひめ /寅姫/ToraHime;IME/\n" +
+                "ああかいぐん /あゝ海軍/\n" +
+                "おくr /送る/\n"
+            val fUtf8 = java.io.File(tmpDir, "skk_utf8.txt").apply { writeBytes(skkUtf8.toByteArray(Charsets.UTF_8)) }
+            val n1 = UserDictionaryCodec.streamConvertFileToMozcTsv(fUtf8, outFile)
+            val expected1 = UserDictionaryCodec.serializeMozcTsv(UserDictionaryCodec.parseImportBytes(fUtf8.readBytes()))
+            assertEquals(3, n1)
+            assertEquals(expected1, outFile.readText(Charsets.UTF_8))
+
+            // 2. EUC-JP SKK
+            val skkEuc = ";; -*- coding: euc-jp -*-\n" +
+                "とうきょう /東京;首都/Tokyo/\n"
+            val fEuc = java.io.File(tmpDir, "skk_euc.txt").apply { writeBytes(skkEuc.toByteArray(Charset.forName("EUC-JP"))) }
+            val n2 = UserDictionaryCodec.streamConvertFileToMozcTsv(fEuc, outFile)
+            val expected2 = UserDictionaryCodec.serializeMozcTsv(UserDictionaryCodec.parseImportBytes(fEuc.readBytes()))
+            assertEquals(2, n2)
+            assertEquals(expected2, outFile.readText(Charsets.UTF_8))
+
+            // 3. Mozc TSV
+            val mozc = "しんご\t新語\t名詞\tテスト\n"
+            val fMozc = java.io.File(tmpDir, "mozc.tsv").apply { writeBytes(mozc.toByteArray(Charsets.UTF_8)) }
+            val n3 = UserDictionaryCodec.streamConvertFileToMozcTsv(fMozc, outFile)
+            assertEquals(1, n3)
+            assertEquals(mozc, outFile.readText(Charsets.UTF_8))
+
+            // 4. ZIP archive
+            val fZip = java.io.File(tmpDir, "dict.zip")
+            ZipOutputStream(fZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("__MACOSX/._skip.txt"))
+                zos.write("ignored\tignored\t名詞\n".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("jawiki.txt"))
+                zos.write(skkUtf8.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            val n4 = UserDictionaryCodec.streamConvertFileToMozcTsv(fZip, outFile)
+            assertEquals(3, n4)
+            assertEquals(expected1, outFile.readText(Charsets.UTF_8))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

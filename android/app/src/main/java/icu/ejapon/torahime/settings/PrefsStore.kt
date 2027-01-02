@@ -118,6 +118,20 @@ class PrefsStore(private val context: Context) {
         get() = prefs.getString(KEY_ADDON_DICTS_META, null)
         set(value) = prefs.edit().putString(KEY_ADDON_DICTS_META, value).apply()
 
+    var activeTorahimeEngineModelId: String?
+        get() = prefs.getString(KEY_ACTIVE_TORAHIME_MODEL, null)
+        set(value) = prefs.edit().putString(KEY_ACTIVE_TORAHIME_MODEL, value).apply()
+
+    var addonDictAutoUpdateMode: AddonDictAutoUpdateMode
+        get() = AddonDictAutoUpdateMode.fromWire(
+            prefs.getString(KEY_ADDON_AUTO_UPDATE_MODE, AddonDictAutoUpdateMode.WIFI_DAILY.wireName)
+        )
+        set(value) = prefs.edit().putString(KEY_ADDON_AUTO_UPDATE_MODE, value.wireName).apply()
+
+    var addonDictLastCheckMs: Long
+        get() = prefs.getLong(KEY_ADDON_LAST_CHECK_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_ADDON_LAST_CHECK_MS, value).apply()
+
     var symbolWidthConfigJson: String?
         get() = prefs.getString(KEY_SYMBOL_WIDTH_JSON, null)
         set(value) = prefs.edit().putString(KEY_SYMBOL_WIDTH_JSON, value).apply()
@@ -182,6 +196,9 @@ class PrefsStore(private val context: Context) {
         private const val KEY_CLIP_ENTRIES = "clip_entries_json"
         private const val KEY_USER_DICT_TSV = "user_dict_mozc_tsv"
         private const val KEY_ADDON_DICTS_META = "addon_dicts_meta_json"
+        private const val KEY_ACTIVE_TORAHIME_MODEL = "active_torahime_engine_model_id"
+        private const val KEY_ADDON_AUTO_UPDATE_MODE = "addon_dict_auto_update_mode"
+        private const val KEY_ADDON_LAST_CHECK_MS = "addon_dict_last_check_ms"
         private const val KEY_SYMBOL_WIDTH_JSON = "symbol_width_config_json"
         private const val KEY_TYPO_PROFILE_JSON = "typo_profile_json"
         private const val KEY_FREQUENT_SYMBOLS_JSON = "frequent_symbols_json"

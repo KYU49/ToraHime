@@ -982,7 +982,7 @@ fn is_ascii_english_surface(s: &str) -> bool {
 }
 
 /// Separate read-only lexicon holding enabled downloadable/add-on dictionaries
-/// (e.g., nico-pixiv Pokémon/meme/anime dictionary, SKK propernoun/jinmei/station)
+/// (e.g., nico-pixiv game/meme/anime dictionary, Wikipedia, SKK propernoun/jinmei/station)
 /// without polluting the user's personal `UserLexicon`.
 #[derive(Default, Clone)]
 pub struct AddonLexicon {
@@ -1004,44 +1004,51 @@ impl AddonLexicon {
         self.total_entries
     }
 
+    fn load_tsv_line(&mut self, line: &str) -> bool {
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+            return false;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() < 2 {
+            return false;
+        }
+        let raw_r = cols[0].trim();
+        let surface = cols[1].trim();
+        if raw_r.is_empty() || raw_r == "*" || surface.is_empty() {
+            return false;
+        }
+        let pos = cols.get(2).map(|s| s.trim()).unwrap_or("");
+        if pos == "抑制単語" {
+            return false;
+        }
+        let norm_r = normalize_reading(raw_r);
+        if norm_r.chars().count() == 1 && surface == norm_r {
+            return false;
+        }
+        let cost = if surface == norm_r {
+            4200
+        } else if pos == "アルファベット" || is_ascii_english_surface(surface) {
+            3400
+        } else {
+            2000
+        };
+        let list = self.entries.entry(norm_r).or_default();
+        if let Some(existing) = list.iter_mut().find(|(s, _)| s == surface) {
+            existing.1 = existing.1.min(cost);
+            false
+        } else {
+            list.push((surface.to_string(), cost));
+            self.total_entries += 1;
+            true
+        }
+    }
+
     /// Appends normalized UTF-8 Mozc/Gboard TSV entries (`reading\tsurface[\tpos[\tcomment]]`).
     pub fn load_tsv_str(&mut self, tsv: &str) -> usize {
         let mut added = 0usize;
         for line in tsv.lines() {
-            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
-            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
-                continue;
-            }
-            let cols: Vec<&str> = trimmed.split('\t').collect();
-            if cols.len() < 2 {
-                continue;
-            }
-            let raw_r = cols[0].trim();
-            let surface = cols[1].trim();
-            if raw_r.is_empty() || raw_r == "*" || surface.is_empty() {
-                continue;
-            }
-            let pos = cols.get(2).map(|s| s.trim()).unwrap_or("");
-            if pos == "抑制単語" {
-                continue;
-            }
-            let norm_r = normalize_reading(raw_r);
-            if norm_r.chars().count() == 1 && surface == norm_r {
-                continue;
-            }
-            let cost = if surface == norm_r {
-                4200
-            } else if pos == "アルファベット" || is_ascii_english_surface(surface) {
-                3400
-            } else {
-                2000
-            };
-            let list = self.entries.entry(norm_r).or_default();
-            if let Some(existing) = list.iter_mut().find(|(s, _)| s == surface) {
-                existing.1 = existing.1.min(cost);
-            } else {
-                list.push((surface.to_string(), cost));
-                self.total_entries += 1;
+            if self.load_tsv_line(line) {
                 added += 1;
             }
         }
@@ -1049,7 +1056,16 @@ impl AddonLexicon {
     }
 
     pub fn load_tsv_file(&mut self, path: &Path) -> std::io::Result<usize> {
-        let content = std::fs::read_to_string(path)?;
-        Ok(self.load_tsv_str(&content))
+        use std::io::BufRead;
+        let file = std::fs::File::open(path)?;
+        let reader = std::io::BufReader::with_capacity(64 * 1024, file);
+        let mut added = 0usize;
+        for line in reader.lines() {
+            let line = line?;
+            if self.load_tsv_line(&line) {
+                added += 1;
+            }
+        }
+        Ok(added)
     }
 }

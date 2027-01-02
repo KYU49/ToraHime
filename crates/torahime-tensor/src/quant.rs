@@ -1,6 +1,6 @@
 use half::{bf16, f16};
 
-use crate::gguf::{dequant_q4k_block, dequant_q5k_block, dequant_q6k_block, GgmlType};
+use crate::gguf::{dequant_q3k_block, dequant_q4k_block, dequant_q5k_block, dequant_q6k_block, GgmlType};
 use crate::safetensors::DType;
 use crate::TensorError;
 
@@ -348,6 +348,11 @@ impl PackedWeight {
                                 dst[i] = ((q & 0x0F) as i32 - 8) as f32 * d;
                                 dst[i + 16] = ((q >> 4) as i32 - 8) as f32 * d;
                             }
+                        }
+                    }
+                    GgmlType::Q3K => {
+                        for (dst, blk) in out.chunks_exact_mut(256).zip(src.chunks_exact(110)) {
+                            dequant_q3k_block(blk, dst);
                         }
                     }
                     GgmlType::Q4K => {

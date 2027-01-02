@@ -264,4 +264,47 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_q3k_dequant_and_packed_weight_roundtrip() {
+        use half::f16;
+        let mut blk = [0u8; 110];
+        // Set hmask[0] bit 0 = 1 (no -4 offset) and hmask[1] bit 0 = 0 (-4 offset).
+        blk[0] = 0x01;
+        // qs[0] = 0b00_00_00_11 -> qv=3 for l=0 (with hm=1 -> +3).
+        blk[32] = 0x03;
+        // qs[1] = 0b00_00_00_01 -> qv=1 for l=1 (with hm=0 -> -3).
+        blk[33] = 0x01;
+        // Set scales_raw so scale[0] = 34 (34 - 32 = +2): low nibble 2, tmp bits 0..1 = 2 -> 0x22 = 34.
+        blk[96] = 0x02;
+        blk[104] = 0x02;
+        // d_all = 0.5 in f16.
+        let d_bits = f16::from_f32(0.5).to_le_bytes();
+        blk[108] = d_bits[0];
+        blk[109] = d_bits[1];
+
+        let mut out = [0.0f32; 256];
+        gguf::dequant_q3k_block(&blk, &mut out);
+        // dl = 0.5 * (34 - 32) = 1.0 -> out[0] = +3.0, out[1] = -3.0.
+        assert!((out[0] - 3.0).abs() < 1e-5, "out[0]={}", out[0]);
+        assert!((out[1] + 3.0).abs() < 1e-5, "out[1]={}", out[1]);
+
+        let pw = PackedWeight::from_gguf_bytes(1, 256, GgmlType::Q3K, &blk).unwrap();
+        let mut row = [0.0f32; 256];
+        pw.read_row(0, &mut row);
+        assert_eq!(row, out);
+
+        let x = vec![1.0f32; 256];
+        let mut o_raw = [0.0f32; 1];
+        gemv(&pw, &x, &mut o_raw, None);
+        let q8 = pw.to_q8().unwrap();
+        let mut o_q8 = [0.0f32; 1];
+        gemv(&q8, &x, &mut o_q8, None);
+        assert!(
+            (o_raw[0] - o_q8[0]).abs() <= o_raw[0].abs() * 1e-3 + 0.1,
+            "raw={} q8={}",
+            o_raw[0],
+            o_q8[0]
+        );
+    }
 }

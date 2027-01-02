@@ -44,6 +44,7 @@ import icu.ejapon.torahime.ui.LiveConversionBarView
 import icu.ejapon.torahime.ui.QwertyGlideView
 import icu.ejapon.torahime.ui.QwertyLayoutComposer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -66,6 +67,7 @@ class ToraHimeImeService : InputMethodService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val inputGen = AtomicLong(0L)
     private val inFlightKeystrokes = AtomicInteger(0)
+    private val addonUpdateInFlight = AtomicBoolean(false)
 
     private lateinit var prefs: PrefsStore
     private lateinit var distortionProfileStore: DistortionProfileStore
@@ -425,7 +427,7 @@ class ToraHimeImeService : InputMethodService() {
         val typoJson = prefs.typoProfileJson
         val glideCfg = prefs.glideConfigJson()
         val bestMitsumeDir = modelManager.findBestMitsumeDir()
-        val teFile = modelManager.findTorahimeEngineGguf()
+        val teFile = modelManager.findTorahimeEngineGguf(prefs.activeTorahimeEngineModelId)
         safeExec {
             val liteDict = modelManager.ensureBundledLiteLexicon()
             if (ToraHimeNative.ensureLoaded()) {
@@ -456,6 +458,44 @@ class ToraHimeImeService : InputMethodService() {
                     ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, true)
                 }
             }
+        }
+        maybeAutoUpdateAddonDicts()
+    }
+
+    private fun maybeAutoUpdateAddonDicts() {
+        if (prefs.incognitoMode) return
+        if (!AddonDictionaryManager.shouldAutoCheck(
+                mode = prefs.addonDictAutoUpdateMode,
+                nowMs = System.currentTimeMillis(),
+                lastCheckMs = prefs.addonDictLastCheckMs,
+                isUnmeteredNetwork = addonDictionaryManager.isUnmeteredNetwork(),
+                isIncognito = prefs.incognitoMode
+            )
+        ) {
+            return
+        }
+        if (!addonUpdateInFlight.compareAndSet(false, true)) return
+        Thread {
+            try {
+                val summary = kotlinx.coroutines.runBlocking {
+                    addonDictionaryManager.checkAndUpdateInstalled(force = false)
+                }
+                if (summary.updatedCount > 0) {
+                    safeExec {
+                        if (ToraHimeNative.ensureLoaded()) {
+                            addonDictionaryManager.syncToNative()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Silent background update failure; retry on next eligible window.
+            } finally {
+                addonUpdateInFlight.set(false)
+            }
+        }.apply {
+            isDaemon = true
+            name = "torahime-addon-upd"
+            start()
         }
     }
 
@@ -650,7 +690,7 @@ class ToraHimeImeService : InputMethodService() {
     private fun initEngineAsync() {
         val mDir = modelManager.findBestMitsumeDir()
         val ngFile = modelManager.findNagamochiGguf()
-        val teFile = modelManager.findTorahimeEngineGguf()
+        val teFile = modelManager.findTorahimeEngineGguf(prefs.activeTorahimeEngineModelId)
         val dist = distortionProfileStore.getActiveProfile().distortionJson
         val userDict = prefs.userDictTsv
         val symWidth = prefs.symbolWidthConfigJson

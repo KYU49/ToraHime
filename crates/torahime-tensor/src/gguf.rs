@@ -60,6 +60,7 @@ impl GgmlType {
             Self::Q5_1 => Ok((32, 24)),  // f16 d + f16 m + 4 qh + 16 qs
             Self::Q8_0 => Ok((32, 34)),  // f16 d + 32 qs
             Self::Q8_1 => Ok((32, 36)),  // f16 d + f16 s + 32 qs
+            Self::Q3K => Ok((256, 110)), // hmask[32], qs[64], scales[12], d(f16)
             Self::Q4K => Ok((256, 144)), // d, dmin, scales[12], qs[128]
             Self::Q5K => Ok((256, 176)), // d, dmin, scales[12], qh[32], qs[128]
             Self::Q6K => Ok((256, 210)), // ql[128], qh[64], scales[16], d
@@ -373,6 +374,11 @@ pub fn dequantize_to_f32(ty: GgmlType, bytes: &[u8], numel: usize) -> Result<Vec
                 }
             }
         }
+        GgmlType::Q3K => {
+            for (blk_out, blk) in out.chunks_exact_mut(256).zip(bytes.chunks_exact(110)) {
+                dequant_q3k_block(blk, blk_out);
+            }
+        }
         GgmlType::Q4K => {
             for (blk_out, blk) in out.chunks_exact_mut(256).zip(bytes.chunks_exact(144)) {
                 dequant_q4k_block(blk, blk_out);
@@ -391,6 +397,54 @@ pub fn dequantize_to_f32(ty: GgmlType, bytes: &[u8], numel: usize) -> Result<Vec
         other => return Err(TensorError::UnsupportedDType(format!("dequant {other:?}"))),
     }
     Ok(out)
+}
+
+#[inline]
+pub fn dequant_q3k_block(blk: &[u8], out: &mut [f32]) {
+    let hm = &blk[0..32];
+    let qs = &blk[32..96];
+    let scales_raw = &blk[96..108];
+    let d_all = f16::from_le_bytes([blk[108], blk[109]]).to_f32();
+
+    const KMASK1: u32 = 0x0303_0303;
+    const KMASK2: u32 = 0x0f0f_0f0f;
+    let a0 = u32::from_le_bytes([scales_raw[0], scales_raw[1], scales_raw[2], scales_raw[3]]);
+    let a1 = u32::from_le_bytes([scales_raw[4], scales_raw[5], scales_raw[6], scales_raw[7]]);
+    let tmp = u32::from_le_bytes([scales_raw[8], scales_raw[9], scales_raw[10], scales_raw[11]]);
+    let u0 = (a0 & KMASK2) | ((tmp & KMASK1) << 4);
+    let u1 = (a1 & KMASK2) | (((tmp >> 2) & KMASK1) << 4);
+    let u2 = ((a0 >> 4) & KMASK2) | (((tmp >> 4) & KMASK1) << 4);
+    let u3 = ((a1 >> 4) & KMASK2) | (((tmp >> 6) & KMASK1) << 4);
+    let mut sc = [0u8; 16];
+    sc[0..4].copy_from_slice(&u0.to_le_bytes());
+    sc[4..8].copy_from_slice(&u1.to_le_bytes());
+    sc[8..12].copy_from_slice(&u2.to_le_bytes());
+    sc[12..16].copy_from_slice(&u3.to_le_bytes());
+
+    let mut is = 0usize;
+    let mut m: u8 = 1;
+    let mut y = 0usize;
+    for half in 0..2 {
+        let q = &qs[half * 32..(half + 1) * 32];
+        for j in 0..4 {
+            let shift = j * 2;
+            let dl0 = d_all * (sc[is] as i32 - 32) as f32;
+            is += 1;
+            for l in 0..16 {
+                let qv = ((q[l] >> shift) & 3) as i32 - if (hm[l] & m) != 0 { 0 } else { 4 };
+                out[y] = dl0 * qv as f32;
+                y += 1;
+            }
+            let dl1 = d_all * (sc[is] as i32 - 32) as f32;
+            is += 1;
+            for l in 0..16 {
+                let qv = ((q[l + 16] >> shift) & 3) as i32 - if (hm[l + 16] & m) != 0 { 0 } else { 4 };
+                out[y] = dl1 * qv as f32;
+                y += 1;
+            }
+            m = m.wrapping_shl(1);
+        }
+    }
 }
 
 #[inline]
