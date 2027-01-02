@@ -135,7 +135,7 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 if (status?.optBoolean("torahime_engine_loaded", false) != true) {
                     modelManager.findTorahimeEngineGguf(prefs.activeTorahimeEngineModelId)?.let { teFile ->
-                        ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, true)
+                        ToraHimeNative.loadTorahimeEngineGguf(teFile.absolutePath, false)
                     }
                 }
             }
@@ -614,6 +614,182 @@ class SettingsActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(2))
         })
         parent.addView(testCard, cardLayoutParams())
+
+        fun focusTestField(hintText: String) {
+            testField.hint = hintText
+            val scrollView = categoryPages[SettingsCategory.SETUP]
+            scrollView?.post {
+                scrollView.smoothScrollTo(0, testCard.top)
+            }
+            testField.requestFocus()
+            testField.setSelection(testField.text?.length ?: 0)
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(testField, InputMethodManager.SHOW_IMPLICIT)
+        }
+
+        val barBg = ContextCompat.getColor(this, R.color.th_bar_bg)
+        val accentBg = ContextCompat.getColor(this, R.color.th_key_accent_bg)
+        val accentFg = ContextCompat.getColor(this, R.color.th_key_accent_fg)
+        val keyFg = ContextCompat.getColor(this, R.color.th_key_fg)
+        val subFg = ContextCompat.getColor(this, R.color.th_key_sub)
+
+        fun tutorialStep(num: String, body: String): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(4), 0, dp(2))
+                addView(TextView(this@SettingsActivity).apply {
+                    text = num
+                    textSize = 11.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setTextColor(accentFg)
+                    background = EdgeToEdgeHelper.roundedCard(accentBg, dp(10).toFloat())
+                }, LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                    topMargin = dp(1)
+                    marginEnd = dp(8)
+                })
+                addView(TextView(this@SettingsActivity).apply {
+                    text = body
+                    textSize = 12.5f
+                    setTextColor(keyFg)
+                    setLineSpacing(dp(2).toFloat(), 1f)
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+
+        // Tutorial 1: 12-key boundary editing and conversion
+        val tut1Card = makeCard("チュートリアル①：12キーの区切り操作と変換")
+        val mockBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(barBg, dp(10).toFloat())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val readingRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun addMockReadingToken(txt: String, isDivider: Boolean = false, isDot: Boolean = false) {
+            readingRow.addView(TextView(this@SettingsActivity).apply {
+                text = txt
+                textSize = if (isDivider) 12.5f else 11.5f
+                typeface = if (isDivider) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(when {
+                    isDivider -> accentFg
+                    isDot -> subFg
+                    else -> subFg
+                })
+                setPadding(if (isDivider || isDot) dp(5) else dp(2), 0, if (isDivider || isDot) dp(5) else dp(2), 0)
+            })
+        }
+        addMockReadingToken("くぎり")
+        addMockReadingToken("|", isDivider = true)
+        addMockReadingToken("せん")
+        addMockReadingToken("·", isDot = true)
+        addMockReadingToken("そうさ")
+        addMockReadingToken("|", isDivider = true)
+        addMockReadingToken("の")
+        mockBar.addView(readingRow)
+
+        mockBar.addView(View(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_drawer_border))
+            alpha = 0.55f
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            topMargin = dp(5)
+            bottomMargin = dp(5)
+        })
+
+        val surfaceRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun addMockSurfaceToken(txt: String, isDivider: Boolean = false) {
+            surfaceRow.addView(TextView(this@SettingsActivity).apply {
+                text = txt
+                textSize = if (isDivider) 13.5f else 14f
+                typeface = if (isDivider) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (isDivider) accentFg else keyFg)
+                setPadding(if (isDivider) dp(5) else dp(2), 0, if (isDivider) dp(5) else dp(2), 0)
+            })
+        }
+        addMockSurfaceToken("区切り")
+        addMockSurfaceToken("|", isDivider = true)
+        addMockSurfaceToken("線")
+        addMockSurfaceToken("|", isDivider = true)
+        addMockSurfaceToken("操作")
+        addMockSurfaceToken("|", isDivider = true)
+        addMockSurfaceToken("の")
+        mockBar.addView(surfaceRow)
+
+        tut1Card.addView(mockBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+        tut1Card.addView(tutorialStep("1", "上段（よみ）の | / · をタップ：縦線 | をタップで区切りを削除（結合）、文字間の · をタップで区切りを追加し、その場で再変換されます。"))
+        tut1Card.addView(tutorialStep("2", "下段（変換結果）の単語をタップ：文節ごとの別候補から選べます。選択した文節は固定され、前後の変換も崩れません。"))
+        tut1Card.addView(tutorialStep("3", "確定後も ↶ で戻せる：誤って確定しても、バーの「戻す」ボタンで確定前の変換状態に戻せます。"))
+        tut1Card.addView(compactButton("入力テスト欄で試す") {
+            focusTestField("「くぎりせんそうさの」と打って上段の区切りをタップ")
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        parent.addView(tut1Card, cardLayoutParams())
+
+        // Tutorial 2: QWERTY seamless JP/EN input
+        val tut2Card = makeCard("チュートリアル②：QWERTY の日英シームレス入力")
+        val compareRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val leftPill = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(accentBg, dp(10).toFloat())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            addView(TextView(this@SettingsActivity).apply {
+                text = "なぞり（グラインド）"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(accentFg)
+            })
+            addView(TextView(this@SettingsActivity).apply {
+                text = "→ English（例: hello world）"
+                textSize = 11.5f
+                setTextColor(keyFg)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        val rightPill = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(barBg, dp(10).toFloat())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            addView(TextView(this@SettingsActivity).apply {
+                text = "タップ（ローマ字）"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(keyFg)
+            })
+            addView(TextView(this@SettingsActivity).apply {
+                text = "→ 日本語（例: こんにちは）"
+                textSize = 11.5f
+                setTextColor(subFg)
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        compareRow.addView(leftPill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginEnd = dp(4) })
+        compareRow.addView(rightPill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { marginStart = dp(4) })
+        tut2Card.addView(compareRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+        tut2Card.addView(tutorialStep("1", "QWERTY への切替：左下の「あa」キーを長押しすると 12キー ⇄ QWERTY を切り替えられます。"))
+        tut2Card.addView(tutorialStep("2", "切替なしで日英混在入力：キーをなぞると英語（自動スペース＆文頭大文字）、タップするとローマ字の日本語を入力できます。単独の i も前後から I / い を自動判別します。"))
+        tut2Card.addView(tutorialStep("3", "便利な操作：⇧ の長押しで CapsLock（全大文字）、なぞり入力直後の ⌫ で英単語をまとめて削除できます。"))
+        tut2Card.addView(compactButton("入力テスト欄で試す") {
+            focusTestField("なぞりで英語、タップで日本語を切替なしで試せます")
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        parent.addView(tut2Card, cardLayoutParams())
     }
 
     private fun populateEnginePage(parent: LinearLayout) {
@@ -955,6 +1131,19 @@ class SettingsActivity : AppCompatActivity() {
         ) {
             startActivity(Intent(this, SymbolWidthSettingsActivity::class.java))
         })
+        symbolCard.addView(Switch(this).apply {
+            text = "括弧ペア入力時にカーソルを中へ移動"
+            textSize = 13.5f
+            isChecked = prefs.autoMoveCursorInsideBrackets
+            setPadding(0, dp(10), 0, dp(2))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.autoMoveCursorInsideBrackets = checked
+                if (ToraHimeNative.ensureLoaded()) {
+                    ToraHimeNative.setAutoCursorInsideBrackets(checked)
+                }
+            }
+        })
+        symbolCard.addView(caption("() や「」などを入力・確定したとき、自動で括弧の中にカーソルを移動します"))
         parent.addView(symbolCard, cardLayoutParams())
     }
 
@@ -1436,7 +1625,7 @@ class SettingsActivity : AppCompatActivity() {
             val dir = modelManager.modelDir(spec)
             val ok = when {
                 spec.isTorahimeEngineGguf ->
-                    ToraHimeNative.loadTorahimeEngineGguf("${dir.absolutePath}/${spec.files.first()}", true)
+                    ToraHimeNative.loadTorahimeEngineGguf("${dir.absolutePath}/${spec.files.first()}", false)
                 spec.isNagamochiGguf ->
                     ToraHimeNative.loadNagamochiGguf("${dir.absolutePath}/${spec.files.first()}", true)
                 else ->

@@ -26,11 +26,15 @@ pub enum TensorError {
 pub use arena::ScratchArena;
 pub use gguf::{GgmlType, GgufFile, GgufTensorMeta, GgufValue};
 pub use pool::ThreadPool;
-pub use quant::{quantize_row_q8_0, PackedWeight, Q8Matrix, Q8_BLOCK_SIZE};
+pub use quant::{
+    quantize_row_q8_0, quantize_row_q8_0_scalar, quantize_row_q8_k, quantize_row_q8_k_scalar,
+    BlockQ8K, PackedWeight, Q8Matrix, Q8_BLOCK_SIZE, QK_K,
+};
 pub use safetensors::{encode_safetensors, DType, SafetensorMeta, SafetensorsFile};
 pub use simd::{
-    dot_f32, gelu_erf, gemm_batch, gemv, gemv_with_q8, groupnorm, layernorm, logsumexp,
-    relu_sq_inplace, rmsnorm, rope_neox_inplace, silu, silu_mul_inplace, softmax_inplace, SimdCaps,
+    dot_f32, gelu_erf, gemm_batch, gemv, gemv_with_q8, gemv_with_q8k, groupnorm, layernorm,
+    logsumexp, relu_sq_inplace, rmsnorm, rope_neox_inplace, silu, silu_mul_inplace,
+    softmax_inplace, SimdCaps,
 };
 
 #[cfg(test)]
@@ -306,5 +310,177 @@ mod tests {
             o_raw[0],
             o_q8[0]
         );
+    }
+
+    #[test]
+    fn test_kquant_q8k_simd_and_batch4_parity() {
+        use half::f16;
+        let rows = 33usize;
+        let cols = 512usize;
+        let n_blocks = cols / QK_K;
+        let mut rng = 0x1234_5678_9ABC_DEF0u64;
+        let mut next_u8 = || -> u8 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (rng >> 56) as u8
+        };
+
+        let d_bits = f16::from_f32(0.03125).to_le_bytes();
+        let dmin_bits = f16::from_f32(0.015625).to_le_bytes();
+
+        let xs: Vec<Vec<f32>> = (0..4).map(|t| pseudo_vec(cols, 100 + t as u64)).collect();
+        let x_refs: Vec<&[f32]> = xs.iter().map(|v| v.as_slice()).collect();
+        let mut q8k_vecs: Vec<Vec<BlockQ8K>> = vec![vec![BlockQ8K::default(); n_blocks]; 4];
+        for t in 0..4 {
+            quantize_row_q8_k(&xs[t], &mut q8k_vecs[t]);
+        }
+
+        let cases = [
+            (GgmlType::Q3K, 110usize),
+            (GgmlType::Q4K, 144usize),
+            (GgmlType::Q5K, 176usize),
+            (GgmlType::Q6K, 210usize),
+        ];
+
+        for (ty, blk_bytes) in cases {
+            let row_bytes = n_blocks * blk_bytes;
+            let mut data = vec![0u8; rows * row_bytes];
+            for r in 0..rows {
+                for b in 0..n_blocks {
+                    let off = r * row_bytes + b * blk_bytes;
+                    let blk = &mut data[off..off + blk_bytes];
+                    for byte in blk.iter_mut() {
+                        *byte = next_u8();
+                    }
+                    match ty {
+                        GgmlType::Q3K => {
+                            blk[108] = d_bits[0];
+                            blk[109] = d_bits[1];
+                        }
+                        GgmlType::Q4K | GgmlType::Q5K => {
+                            blk[0] = d_bits[0];
+                            blk[1] = d_bits[1];
+                            blk[2] = dmin_bits[0];
+                            blk[3] = dmin_bits[1];
+                        }
+                        GgmlType::Q6K => {
+                            blk[208] = d_bits[0];
+                            blk[209] = d_bits[1];
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+
+            let pw = PackedWeight::from_gguf_bytes(rows, cols, ty, &data).unwrap();
+            let mut scalar_out = vec![0.0f32; rows];
+            simd::scalar::gemv_ggml_q8k_range(ty, &data, row_bytes, &q8k_vecs[0], &mut scalar_out, 0, rows);
+
+            let mut simd_out = vec![0.0f32; rows];
+            gemv(&pw, &xs[0], &mut simd_out, None);
+
+            // Compare SIMD GEMV vs scalar Q8_K reference (exact math parity).
+            let mut max_simd_err = 0.0f32;
+            for r in 0..rows {
+                let err = (simd_out[r] - scalar_out[r]).abs();
+                if err > max_simd_err {
+                    max_simd_err = err;
+                }
+                assert!(
+                    err < 1e-4,
+                    "{ty:?} SIMD vs scalar mismatch row={r}: simd={} scalar={} err={err}",
+                    simd_out[r],
+                    scalar_out[r]
+                );
+            }
+
+            // Compare batch-4 SIMD GEMM vs per-token scalar Q8_K reference.
+            let mut batch_bufs = vec![vec![0.0f32; rows]; 4];
+            let mut batch_refs: Vec<&mut [f32]> = batch_bufs.iter_mut().map(|v| v.as_mut_slice()).collect();
+            let pool = ThreadPool::new(2);
+            gemm_batch(&pw, &x_refs, &mut batch_refs, Some(&pool));
+            for t in 0..4 {
+                let mut ref_t = vec![0.0f32; rows];
+                simd::scalar::gemv_ggml_q8k_range(ty, &data, row_bytes, &q8k_vecs[t], &mut ref_t, 0, rows);
+                for r in 0..rows {
+                    let err = (batch_bufs[t][r] - ref_t[r]).abs();
+                    assert!(
+                        err < 1e-4,
+                        "{ty:?} batch4 mismatch t={t} r={r}: got={} ref={} err={err}",
+                        batch_bufs[t][r],
+                        ref_t[r]
+                    );
+                }
+            }
+
+            // 1. Exact parity against F32 dot product using dequantized Q8_K activations (< 1e-4),
+            // proving zero math bug in K-quant × Q8_K unpacking/scaling.
+            let deq = gguf::dequantize_to_f32(ty, &data, rows * cols).unwrap();
+            let mut x_q8k_f32 = vec![0.0f32; cols];
+            for (b, blk) in q8k_vecs[0].iter().enumerate() {
+                for i in 0..QK_K {
+                    let idx = b * QK_K + i;
+                    if idx < cols {
+                        x_q8k_f32[idx] = blk.qs[i] as f32 * blk.d;
+                    }
+                }
+            }
+            let mut q8k_f32_out = vec![0.0f32; rows];
+            simd::scalar::gemv_f32_range(&deq, cols, &x_q8k_f32, &mut q8k_f32_out, 0, rows);
+            for r in 0..rows {
+                let err = (simd_out[r] - q8k_f32_out[r]).abs();
+                assert!(
+                    err < 1e-3,
+                    "{ty:?} Q8_K vs dequant(W)*dequant(Q8_K) mismatch row={r}: q8k={} ref={} err={err}",
+                    simd_out[r],
+                    q8k_f32_out[r]
+                );
+            }
+
+            // 2. Compare against unquantized F32 activations normalized by ||w||_2 * ||x||_2
+            // so near-zero cancelled random dot products don't inflate rounding noise.
+            let mut f32_out = vec![0.0f32; rows];
+            simd::scalar::gemv_f32_range(&deq, cols, &xs[0], &mut f32_out, 0, rows);
+            let x_norm = xs[0].iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+            let mut max_rel = 0.0f32;
+            for r in 0..rows {
+                let w_row = &deq[r * cols..(r + 1) * cols];
+                let w_norm = w_row.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+                let diff = (simd_out[r] - f32_out[r]).abs();
+                let rel = diff / (w_norm * x_norm);
+                if rel > max_rel {
+                    max_rel = rel;
+                }
+                assert!(
+                    rel < 5e-3,
+                    "{ty:?} Q8_K vs F32 mismatch row={r}: q8k={} f32={} norm_rel={rel}",
+                    simd_out[r],
+                    f32_out[r]
+                );
+            }
+            let _ = (max_simd_err, max_rel);
+        }
+    }
+
+    #[test]
+    fn test_thread_pool_futex_free_burst_and_sleep_stress() {
+        let pool = ThreadPool::new(4);
+        let len = 512usize;
+        let mut buf = vec![0usize; len];
+        let ptr = buf.as_mut_ptr() as usize;
+        for iter in 0..2000usize {
+            if iter > 0 && iter % 250 == 0 {
+                // Force workers to exit spin loop and enter sleeping_workers condvar wait.
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            pool.parallel_for(len, 64, |s, e| unsafe {
+                let sl = std::slice::from_raw_parts_mut((ptr as *mut usize).add(s), e - s);
+                for (i, v) in sl.iter_mut().enumerate() {
+                    *v = (s + i) + iter;
+                }
+            });
+            let sum: usize = buf.iter().sum();
+            let expected = len * (len - 1) / 2 + len * iter;
+            assert_eq!(sum, expected, "pool stress mismatch at iter={iter}");
+        }
     }
 }

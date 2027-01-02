@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use torahime_tensor::{
-    gemv_with_q8, groupnorm, layernorm, logsumexp, quantize_row_q8_0, relu_sq_inplace,
-    GgufFile, PackedWeight, Q8Matrix, Q8_BLOCK_SIZE, SafetensorsFile, ThreadPool,
+    gemm_batch, gemv_with_q8, gemv_with_q8k, groupnorm, layernorm, logsumexp, quantize_row_q8_0,
+    quantize_row_q8_k, relu_sq_inplace, BlockQ8K, GgufFile, PackedWeight, Q8Matrix, Q8_BLOCK_SIZE,
+    QK_K, SafetensorsFile, ThreadPool,
 };
 
 use crate::state::Rwkv7State;
@@ -213,8 +214,8 @@ impl Rwkv7Model {
                 value: load_gguf_pw(&gguf, &format!("{p}.time_mix_value.weight"), repack_q8)?,
                 output: load_gguf_pw(&gguf, &format!("{p}.time_mix_output.weight"), repack_q8)?,
                 w0: load_gguf_vec(&gguf, &format!("{p}.time_mix_w0.weight"))?,
-                w1: load_gguf_pw(&gguf, &format!("{p}.time_mix_w1.weight"), true)?,
-                w2: load_gguf_pw(&gguf, &format!("{p}.time_mix_w2.weight"), true)?,
+                w1: load_gguf_pw(&gguf, &format!("{p}.time_mix_w1.weight"), false)?,
+                w2: load_gguf_pw(&gguf, &format!("{p}.time_mix_w2.weight"), false)?,
                 a0: load_gguf_vec(&gguf, &format!("{p}.time_mix_a0.weight"))?,
                 a1: load_gguf_pw(&gguf, &format!("{p}.time_mix_a1.weight"), true)?,
                 a2: load_gguf_pw(&gguf, &format!("{p}.time_mix_a2.weight"), true)?,
@@ -366,9 +367,91 @@ impl Rwkv7Model {
             self.cfg.head_dim,
         )
     }
+
+    pub fn weight_byte_size(&self) -> usize {
+        let mut total = self.emb.byte_size() + self.head.byte_size();
+        total += (self.ln_out.0.len() + self.ln_out.1.len()) * 4;
+        for b in &self.blocks {
+            if let Some((ref w, ref bi)) = b.ln0 {
+                total += (w.len() + bi.len()) * 4;
+            }
+            total += (b.ln1.0.len() + b.ln1.1.len() + b.ln2.0.len() + b.ln2.1.len()) * 4;
+            total += (b.x_r.len() + b.x_w.len() + b.x_k.len() + b.x_v.len() + b.x_a.len() + b.x_g.len()) * 4;
+            total += b.receptance.byte_size() + b.key.byte_size() + b.value.byte_size() + b.output.byte_size();
+            total += (b.w0.len() + b.a0.len() + b.k_k.len() + b.k_a.len() + b.r_k.len()) * 4;
+            total += b.w1.byte_size() + b.w2.byte_size() + b.a1.byte_size() + b.a2.byte_size() + b.g1.byte_size() + b.g2.byte_size();
+            if let Some(ref v0) = b.v0 {
+                total += v0.len() * 4;
+            }
+            if let Some(ref v1) = b.v1 {
+                total += v1.byte_size();
+            }
+            if let Some(ref v2) = b.v2 {
+                total += v2.byte_size();
+            }
+            total += (b.ln_x.0.len() + b.ln_x.1.len() + b.ffn_x_k.len()) * 4;
+            total += b.ffn_key.byte_size() + b.ffn_value.byte_size();
+        }
+        total
+    }
 }
 
-/// Reusable per-engine scratch buffers eliminating 100% of heap allocations inside RWKV-7 token steps.
+struct Rwkv7BatchScratch {
+    x: [Vec<f32>; 4],
+    h_norm: [Vec<f32>; 4],
+    xr: [Vec<f32>; 4],
+    xw: [Vec<f32>; 4],
+    xk: [Vec<f32>; 4],
+    xv: [Vec<f32>; 4],
+    xa: [Vec<f32>; 4],
+    xg: [Vec<f32>; 4],
+    r: [Vec<f32>; 4],
+    k: [Vec<f32>; 4],
+    v: [Vec<f32>; 4],
+    v_first: [Vec<f32>; 4],
+    kk: [Vec<f32>; 4],
+    w_log: [Vec<f32>; 4],
+    a: [Vec<f32>; 4],
+    g: [Vec<f32>; 4],
+    v_gate: [Vec<f32>; 4],
+    y: [Vec<f32>; 4],
+    y_gn: [Vec<f32>; 4],
+    att_out: [Vec<f32>; 4],
+    ffn_mid: [Vec<f32>; 4],
+    ffn_out: [Vec<f32>; 4],
+}
+
+impl Rwkv7BatchScratch {
+    fn new(c: usize, ffn_dim: usize) -> Self {
+        let mk = |n: usize| [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
+        Self {
+            x: mk(c),
+            h_norm: mk(c),
+            xr: mk(c),
+            xw: mk(c),
+            xk: mk(c),
+            xv: mk(c),
+            xa: mk(c),
+            xg: mk(c),
+            r: mk(c),
+            k: mk(c),
+            v: mk(c),
+            v_first: mk(c),
+            kk: mk(c),
+            w_log: mk(c),
+            a: mk(c),
+            g: mk(c),
+            v_gate: mk(c),
+            y: mk(c),
+            y_gn: mk(c),
+            att_out: mk(c),
+            ffn_mid: mk(ffn_dim),
+            ffn_out: mk(c),
+        }
+    }
+}
+
+/// Reusable per-engine scratch buffers eliminating heap allocations inside RWKV-7 token steps.
 pub struct Rwkv7Scratch {
     x: Vec<f32>,
     h_norm: Vec<f32>,
@@ -400,6 +483,10 @@ pub struct Rwkv7Scratch {
     act_q_ffn: Vec<i8>,
     act_s_lora: Vec<f32>,
     act_q_lora: Vec<i8>,
+    act_q8k: Vec<BlockQ8K>,
+    act_q8k_ffn: Vec<BlockQ8K>,
+    act_q8k_lora: Vec<BlockQ8K>,
+    batch: Rwkv7BatchScratch,
     pub logits: Vec<f32>,
 }
 
@@ -411,6 +498,9 @@ impl Rwkv7Scratch {
         let bpr_ffn = (ffn_dim + Q8_BLOCK_SIZE - 1) / Q8_BLOCK_SIZE;
         let max_lora = 256usize;
         let bpr_lora = (max_lora + Q8_BLOCK_SIZE - 1) / Q8_BLOCK_SIZE;
+        let nb_c = (c + QK_K - 1) / QK_K;
+        let nb_ffn = (ffn_dim + QK_K - 1) / QK_K;
+        let nb_lora = (max_lora + QK_K - 1) / QK_K;
         Self {
             x: vec![0.0; c],
             h_norm: vec![0.0; c],
@@ -442,7 +532,56 @@ impl Rwkv7Scratch {
             act_q_ffn: vec![0i8; bpr_ffn * Q8_BLOCK_SIZE],
             act_s_lora: vec![0.0; bpr_lora],
             act_q_lora: vec![0i8; bpr_lora * Q8_BLOCK_SIZE],
+            act_q8k: vec![BlockQ8K::default(); nb_c],
+            act_q8k_ffn: vec![BlockQ8K::default(); nb_ffn],
+            act_q8k_lora: vec![BlockQ8K::default(); nb_lora],
+            batch: Rwkv7BatchScratch::new(c, ffn_dim),
             logits: vec![0.0; cfg.vocab_size],
+        }
+    }
+}
+
+#[inline]
+fn is_kquant_pw(w: &PackedWeight) -> bool {
+    matches!(
+        w,
+        PackedWeight::GgmlRaw {
+            cols,
+            ggml_type,
+            ..
+        } if matches!(
+            ggml_type,
+            torahime_tensor::GgmlType::Q3K
+                | torahime_tensor::GgmlType::Q4K
+                | torahime_tensor::GgmlType::Q5K
+                | torahime_tensor::GgmlType::Q6K
+        ) && (*cols % QK_K == 0)
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn run_gemv_scratch(
+    w: &PackedWeight,
+    x: &[f32],
+    act_s: &mut [f32],
+    act_q: &mut [i8],
+    act_q8k: &mut [BlockQ8K],
+    out: &mut [f32],
+    pool: Option<&ThreadPool>,
+) {
+    match w {
+        PackedWeight::Q8(_) => {
+            quantize_row_q8_0(x, act_s, act_q);
+            gemv_with_q8(w, x, Some((act_s, act_q)), out, pool);
+        }
+        _ if is_kquant_pw(w) => {
+            let nb = w.cols() / QK_K;
+            quantize_row_q8_k(x, &mut act_q8k[..nb]);
+            gemv_with_q8k(w, x, &act_q8k[..nb], out, pool);
+        }
+        _ => {
+            gemv_with_q8(w, x, None, out, pool);
         }
     }
 }
@@ -492,26 +631,26 @@ impl Rwkv7Model {
             }
             att_shift.copy_from_slice(&sc.h_norm);
 
-            // Linear projections (pre-quantize once for Q8, zero heap alloc)
-            quantize_row_q8_0(&sc.xr, &mut sc.act_s, &mut sc.act_q);
-            gemv_with_q8(&blk.receptance, &sc.xr, Some((&sc.act_s, &sc.act_q)), &mut sc.r, pool);
-            quantize_row_q8_0(&sc.xk, &mut sc.act_s, &mut sc.act_q);
-            gemv_with_q8(&blk.key, &sc.xk, Some((&sc.act_s, &sc.act_q)), &mut sc.k, pool);
-            quantize_row_q8_0(&sc.xv, &mut sc.act_s, &mut sc.act_q);
-            gemv_with_q8(&blk.value, &sc.xv, Some((&sc.act_s, &sc.act_q)), &mut sc.v, pool);
+            // Linear projections (quantizes only for Q8 / K-quant; zero alloc)
+            run_gemv_scratch(&blk.receptance, &sc.xr, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.r, pool);
+            run_gemv_scratch(&blk.key, &sc.xk, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.k, pool);
+            run_gemv_scratch(&blk.value, &sc.xv, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.v, pool);
 
             // Fused LoRA gates run inline (small matrices; skip thread pool sync overhead!)
             run_lora_chain_scratch(
                 &blk.w1, &blk.w2, Some(&blk.w0), &sc.xw, LoraAct::TanhThenNegDecay, &mut sc.w_log,
                 &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                &mut sc.act_q8k, &mut sc.act_q8k_lora,
             );
             run_lora_chain_scratch(
                 &blk.a1, &blk.a2, Some(&blk.a0), &sc.xa, LoraAct::LinearThenSigmoid, &mut sc.a,
                 &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                &mut sc.act_q8k, &mut sc.act_q8k_lora,
             );
             run_lora_chain_scratch(
                 &blk.g1, &blk.g2, None, &sc.xg, LoraAct::SigmoidBetween, &mut sc.g,
                 &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                &mut sc.act_q8k, &mut sc.act_q8k_lora,
             );
 
             if l == 0 {
@@ -520,6 +659,7 @@ impl Rwkv7Model {
                 run_lora_chain_scratch(
                     v1, v2, Some(v0), &sc.xv, LoraAct::LinearThenSigmoid, &mut sc.v_gate,
                     &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                    &mut sc.act_q8k, &mut sc.act_q8k_lora,
                 );
                 for i in 0..c {
                     sc.v[i] += (sc.v_first[i] - sc.v[i]) * sc.v_gate[i];
@@ -572,8 +712,7 @@ impl Rwkv7Model {
                     sc.y_gn[off + i] = (sc.y_gn[off + i] + s * sc.v[off + i]) * sc.g[off + i];
                 }
             }
-            quantize_row_q8_0(&sc.y_gn, &mut sc.act_s, &mut sc.act_q);
-            gemv_with_q8(&blk.output, &sc.y_gn, Some((&sc.act_s, &sc.act_q)), &mut sc.att_out, pool);
+            run_gemv_scratch(&blk.output, &sc.y_gn, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.att_out, pool);
             for i in 0..c {
                 sc.x[i] += sc.att_out[i];
             }
@@ -586,17 +725,9 @@ impl Rwkv7Model {
                 sc.xk[i] = hn + blk.ffn_x_k[i] * (ffn_shift[i] - hn);
             }
             ffn_shift.copy_from_slice(&sc.h_norm);
-            quantize_row_q8_0(&sc.xk, &mut sc.act_s, &mut sc.act_q);
-            gemv_with_q8(&blk.ffn_key, &sc.xk, Some((&sc.act_s, &sc.act_q)), &mut sc.ffn_mid, pool);
+            run_gemv_scratch(&blk.ffn_key, &sc.xk, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.ffn_mid, pool);
             relu_sq_inplace(&mut sc.ffn_mid);
-            quantize_row_q8_0(&sc.ffn_mid, &mut sc.act_s_ffn, &mut sc.act_q_ffn);
-            gemv_with_q8(
-                &blk.ffn_value,
-                &sc.ffn_mid,
-                Some((&sc.act_s_ffn, &sc.act_q_ffn)),
-                &mut sc.ffn_out,
-                pool,
-            );
+            run_gemv_scratch(&blk.ffn_value, &sc.ffn_mid, &mut sc.act_s_ffn, &mut sc.act_q_ffn, &mut sc.act_q8k_ffn, &mut sc.ffn_out, pool);
             for i in 0..c {
                 sc.x[i] += sc.ffn_out[i];
             }
@@ -604,12 +735,223 @@ impl Rwkv7Model {
 
         if want_logits {
             layernorm(&sc.x, &self.ln_out.0, Some(&self.ln_out.1), eps, &mut sc.h_norm);
-            quantize_row_q8_0(&sc.h_norm, &mut sc.act_s, &mut sc.act_q);
-            gemv_with_q8(&self.head, &sc.h_norm, Some((&sc.act_s, &sc.act_q)), &mut sc.logits, pool);
+            run_gemv_scratch(&self.head, &sc.h_norm, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.logits, pool);
         }
     }
 
-    /// Runs a single token forward through all 12 RWKV-7 layers, updating `state` in place.
+    /// Runs a chunk of `2..=4` tokens through all RWKV-7 layers, batching linear projections via
+    /// `gemm_batch` to reuse weight loads while stepping WKV-7 recurrence sequentially.
+    #[allow(clippy::too_many_arguments)]
+    fn forward_chunk_with_scratch(
+        &self,
+        chunk: &[u32],
+        state: &mut Rwkv7State,
+        sc: &mut Rwkv7Scratch,
+        want_last_logits: bool,
+        pool: Option<&ThreadPool>,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
+        let t_cnt = chunk.len();
+        debug_assert!((2..=4).contains(&t_cnt));
+        let c = self.cfg.hidden_size;
+        let h_cnt = self.cfg.num_heads;
+        let hd = self.cfg.head_dim;
+        let eps = self.cfg.norm_eps;
+        let b = &mut sc.batch;
+
+        for t in 0..t_cnt {
+            let tid = (chunk[t] as usize).min(self.emb.rows() - 1);
+            self.emb.read_row(tid, &mut b.x[t]);
+        }
+
+        for (l, blk) in self.blocks.iter().enumerate() {
+            if cancel.is_some_and(|fl| fl.load(Ordering::Relaxed)) {
+                return false;
+            }
+            if let Some((ref lw, ref lb)) = blk.ln0 {
+                for t in 0..t_cnt {
+                    layernorm(&b.x[t], lw, Some(lb), eps, &mut b.h_norm[t]);
+                    b.x[t].copy_from_slice(&b.h_norm[t]);
+                }
+            }
+
+            // Attention pre-norm + sequential token shift
+            for t in 0..t_cnt {
+                layernorm(&b.x[t], &blk.ln1.0, Some(&blk.ln1.1), eps, &mut b.h_norm[t]);
+            }
+            {
+                let att_shift = &mut state.att_shift[l];
+                for t in 0..t_cnt {
+                    let prev: &[f32] = if t == 0 {
+                        att_shift.as_slice()
+                    } else {
+                        b.h_norm[t - 1].as_slice()
+                    };
+                    for i in 0..c {
+                        let hn = b.h_norm[t][i];
+                        let d = prev[i] - hn;
+                        b.xr[t][i] = hn + blk.x_r[i] * d;
+                        b.xw[t][i] = hn + blk.x_w[i] * d;
+                        b.xk[t][i] = hn + blk.x_k[i] * d;
+                        b.xv[t][i] = hn + blk.x_v[i] * d;
+                        b.xa[t][i] = hn + blk.x_a[i] * d;
+                        b.xg[t][i] = hn + blk.x_g[i] * d;
+                    }
+                }
+                att_shift.copy_from_slice(&b.h_norm[t_cnt - 1]);
+            }
+
+            // Batched r, k, v projections across all tokens in the chunk.
+            {
+                let xr_refs: Vec<&[f32]> = b.xr[..t_cnt].iter().map(|v| v.as_slice()).collect();
+                let mut r_refs: Vec<&mut [f32]> = b.r[..t_cnt].iter_mut().map(|v| v.as_mut_slice()).collect();
+                gemm_batch(&blk.receptance, &xr_refs, &mut r_refs, pool);
+            }
+            {
+                let xk_refs: Vec<&[f32]> = b.xk[..t_cnt].iter().map(|v| v.as_slice()).collect();
+                let mut k_refs: Vec<&mut [f32]> = b.k[..t_cnt].iter_mut().map(|v| v.as_mut_slice()).collect();
+                gemm_batch(&blk.key, &xk_refs, &mut k_refs, pool);
+            }
+            {
+                let xv_refs: Vec<&[f32]> = b.xv[..t_cnt].iter().map(|v| v.as_slice()).collect();
+                let mut v_refs: Vec<&mut [f32]> = b.v[..t_cnt].iter_mut().map(|v| v.as_mut_slice()).collect();
+                gemm_batch(&blk.value, &xv_refs, &mut v_refs, pool);
+            }
+
+            // Per-token LoRA gates, normalization, and sequential WKV-7 recurrence.
+            for t in 0..t_cnt {
+                run_lora_chain_scratch(
+                    &blk.w1, &blk.w2, Some(&blk.w0), &b.xw[t], LoraAct::TanhThenNegDecay, &mut b.w_log[t],
+                    &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                    &mut sc.act_q8k, &mut sc.act_q8k_lora,
+                );
+                run_lora_chain_scratch(
+                    &blk.a1, &blk.a2, Some(&blk.a0), &b.xa[t], LoraAct::LinearThenSigmoid, &mut b.a[t],
+                    &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                    &mut sc.act_q8k, &mut sc.act_q8k_lora,
+                );
+                run_lora_chain_scratch(
+                    &blk.g1, &blk.g2, None, &b.xg[t], LoraAct::SigmoidBetween, &mut b.g[t],
+                    &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                    &mut sc.act_q8k, &mut sc.act_q8k_lora,
+                );
+
+                if l == 0 {
+                    b.v_first[t].copy_from_slice(&b.v[t]);
+                } else if let (Some(ref v1), Some(ref v2), Some(ref v0)) = (&blk.v1, &blk.v2, &blk.v0) {
+                    run_lora_chain_scratch(
+                        v1, v2, Some(v0), &b.xv[t], LoraAct::LinearThenSigmoid, &mut b.v_gate[t],
+                        &mut sc.lora_mid, &mut sc.act_s, &mut sc.act_q, &mut sc.act_s_lora, &mut sc.act_q_lora,
+                        &mut sc.act_q8k, &mut sc.act_q8k_lora,
+                    );
+                    for i in 0..c {
+                        b.v[t][i] += (b.v_first[t][i] - b.v[t][i]) * b.v_gate[t][i];
+                    }
+                }
+
+                for h in 0..h_cnt {
+                    let off = h * hd;
+                    let mut ss = 0.0f32;
+                    for i in 0..hd {
+                        let val = b.k[t][off + i] * blk.k_k[off + i];
+                        b.kk[t][off + i] = val;
+                        ss += val * val;
+                    }
+                    let inv = 1.0f32 / ss.sqrt().max(1e-12);
+                    for i in 0..hd {
+                        b.kk[t][off + i] *= inv;
+                    }
+                }
+                for i in 0..c {
+                    b.k[t][i] *= 1.0f32 + (b.a[t][i] - 1.0f32) * blk.k_a[i];
+                }
+
+                wkv7_step_all_heads(
+                    &mut state.wkv[l],
+                    h_cnt,
+                    hd,
+                    &b.r[t],
+                    &b.w_log[t],
+                    &b.k[t],
+                    &b.v[t],
+                    &b.kk[t],
+                    &b.a[t],
+                    &mut b.y[t],
+                );
+                groupnorm(&b.y[t], h_cnt, &blk.ln_x.0, &blk.ln_x.1, eps * hd as f32, &mut b.y_gn[t]);
+                for h in 0..h_cnt {
+                    let off = h * hd;
+                    let mut s = 0.0f32;
+                    for i in 0..hd {
+                        s += b.r[t][off + i] * b.k[t][off + i] * blk.r_k[off + i];
+                    }
+                    for i in 0..hd {
+                        b.y_gn[t][off + i] = (b.y_gn[t][off + i] + s * b.v[t][off + i]) * b.g[t][off + i];
+                    }
+                }
+            }
+
+            // Batched output projection + residual add
+            {
+                let ygn_refs: Vec<&[f32]> = b.y_gn[..t_cnt].iter().map(|v| v.as_slice()).collect();
+                let mut ao_refs: Vec<&mut [f32]> = b.att_out[..t_cnt].iter_mut().map(|v| v.as_mut_slice()).collect();
+                gemm_batch(&blk.output, &ygn_refs, &mut ao_refs, pool);
+            }
+            for t in 0..t_cnt {
+                for i in 0..c {
+                    b.x[t][i] += b.att_out[t][i];
+                }
+            }
+
+            // FFN pre-norm + sequential token shift
+            for t in 0..t_cnt {
+                layernorm(&b.x[t], &blk.ln2.0, Some(&blk.ln2.1), eps, &mut b.h_norm[t]);
+            }
+            {
+                let ffn_shift = &mut state.ffn_shift[l];
+                for t in 0..t_cnt {
+                    let prev: &[f32] = if t == 0 {
+                        ffn_shift.as_slice()
+                    } else {
+                        b.h_norm[t - 1].as_slice()
+                    };
+                    for i in 0..c {
+                        let hn = b.h_norm[t][i];
+                        b.xk[t][i] = hn + blk.ffn_x_k[i] * (prev[i] - hn);
+                    }
+                }
+                ffn_shift.copy_from_slice(&b.h_norm[t_cnt - 1]);
+            }
+
+            // Batched FFN key -> ReLU^2 -> Batched FFN value -> residual add
+            {
+                let xk_refs: Vec<&[f32]> = b.xk[..t_cnt].iter().map(|v| v.as_slice()).collect();
+                let mut fm_refs: Vec<&mut [f32]> = b.ffn_mid[..t_cnt].iter_mut().map(|v| v.as_mut_slice()).collect();
+                gemm_batch(&blk.ffn_key, &xk_refs, &mut fm_refs, pool);
+            }
+            for t in 0..t_cnt {
+                relu_sq_inplace(&mut b.ffn_mid[t]);
+            }
+            {
+                let fm_refs: Vec<&[f32]> = b.ffn_mid[..t_cnt].iter().map(|v| v.as_slice()).collect();
+                let mut fo_refs: Vec<&mut [f32]> = b.ffn_out[..t_cnt].iter_mut().map(|v| v.as_mut_slice()).collect();
+                gemm_batch(&blk.ffn_value, &fm_refs, &mut fo_refs, pool);
+            }
+            for t in 0..t_cnt {
+                for i in 0..c {
+                    b.x[t][i] += b.ffn_out[t][i];
+                }
+            }
+        }
+
+        if want_last_logits {
+            layernorm(&b.x[t_cnt - 1], &self.ln_out.0, Some(&self.ln_out.1), eps, &mut sc.h_norm);
+            run_gemv_scratch(&self.head, &sc.h_norm, &mut sc.act_s, &mut sc.act_q, &mut sc.act_q8k, &mut sc.logits, pool);
+        }
+        true
+    }
+
+    /// Runs a single token forward through all RWKV-7 layers, updating `state` in place.
     /// When `logits_out` is `Some`, also computes `output_norm + head` logits.
     pub fn forward_token(
         &self,
@@ -636,13 +978,51 @@ impl Rwkv7Model {
         cancel: Option<&AtomicBool>,
     ) -> bool {
         let len = tokens.len();
-        for (i, &t) in tokens.iter().enumerate() {
+        let mut i = 0usize;
+        while i < len {
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return false;
             }
-            self.forward_token_with_scratch(t, state, sc, want_last_logits && i + 1 == len, pool);
+            let take = (len - i).min(4);
+            let is_last = i + take == len;
+            if take >= 2 {
+                if !self.forward_chunk_with_scratch(
+                    &tokens[i..i + take],
+                    state,
+                    sc,
+                    want_last_logits && is_last,
+                    pool,
+                    cancel,
+                ) {
+                    return false;
+                }
+            } else {
+                self.forward_token_with_scratch(
+                    tokens[i],
+                    state,
+                    sc,
+                    want_last_logits && is_last,
+                    pool,
+                );
+            }
+            i += take;
         }
         true
+    }
+
+    /// Reference unbatched single-token prefill for parity testing.
+    pub fn prefill_tokens_single_step_reference(
+        &self,
+        tokens: &[u32],
+        state: &mut Rwkv7State,
+        sc: &mut Rwkv7Scratch,
+        want_last_logits: bool,
+        pool: Option<&ThreadPool>,
+    ) {
+        let len = tokens.len();
+        for (i, &t) in tokens.iter().enumerate() {
+            self.forward_token_with_scratch(t, state, sc, want_last_logits && i + 1 == len, pool);
+        }
     }
 
     pub fn prefill_tokens_with_scratch(
@@ -728,6 +1108,8 @@ fn run_lora_chain_scratch(
     act_q: &mut [i8],
     act_s_lora: &mut Vec<f32>,
     act_q_lora: &mut Vec<i8>,
+    act_q8k: &mut [BlockQ8K],
+    act_q8k_lora: &mut Vec<BlockQ8K>,
 ) {
     let mid_len = w1.rows();
     if mid_len > lora_mid.len() {
@@ -735,21 +1117,24 @@ fn run_lora_chain_scratch(
         let bpr = (mid_len + Q8_BLOCK_SIZE - 1) / Q8_BLOCK_SIZE;
         act_s_lora.resize(bpr, 0.0);
         act_q_lora.resize(bpr * Q8_BLOCK_SIZE, 0);
+        let nb = (mid_len + QK_K - 1) / QK_K;
+        act_q8k_lora.resize(nb, BlockQ8K::default());
     }
     let mid = &mut lora_mid[..mid_len];
     let bpr = (mid_len + Q8_BLOCK_SIZE - 1) / Q8_BLOCK_SIZE;
-    quantize_row_q8_0(x, act_s, act_q);
-    gemv_with_q8(w1, x, Some((act_s, act_q)), mid, None);
+    let nb = (mid_len + QK_K - 1) / QK_K;
+    run_gemv_scratch(w1, x, act_s, act_q, act_q8k, mid, None);
     match act {
         LoraAct::TanhThenNegDecay => {
             for v in mid.iter_mut() {
                 *v = v.tanh();
             }
-            quantize_row_q8_0(mid, &mut act_s_lora[..bpr], &mut act_q_lora[..bpr * Q8_BLOCK_SIZE]);
-            gemv_with_q8(
+            run_gemv_scratch(
                 w2,
                 mid,
-                Some((&act_s_lora[..bpr], &act_q_lora[..bpr * Q8_BLOCK_SIZE])),
+                &mut act_s_lora[..bpr],
+                &mut act_q_lora[..bpr * Q8_BLOCK_SIZE],
+                &mut act_q8k_lora[..nb],
                 out,
                 None,
             );
@@ -760,11 +1145,12 @@ fn run_lora_chain_scratch(
             }
         }
         LoraAct::LinearThenSigmoid => {
-            quantize_row_q8_0(mid, &mut act_s_lora[..bpr], &mut act_q_lora[..bpr * Q8_BLOCK_SIZE]);
-            gemv_with_q8(
+            run_gemv_scratch(
                 w2,
                 mid,
-                Some((&act_s_lora[..bpr], &act_q_lora[..bpr * Q8_BLOCK_SIZE])),
+                &mut act_s_lora[..bpr],
+                &mut act_q_lora[..bpr * Q8_BLOCK_SIZE],
+                &mut act_q8k_lora[..nb],
                 out,
                 None,
             );
@@ -778,11 +1164,12 @@ fn run_lora_chain_scratch(
             for v in mid.iter_mut() {
                 *v = sigmoid(*v);
             }
-            quantize_row_q8_0(mid, &mut act_s_lora[..bpr], &mut act_q_lora[..bpr * Q8_BLOCK_SIZE]);
-            gemv_with_q8(
+            run_gemv_scratch(
                 w2,
                 mid,
-                Some((&act_s_lora[..bpr], &act_q_lora[..bpr * Q8_BLOCK_SIZE])),
+                &mut act_s_lora[..bpr],
+                &mut act_q_lora[..bpr * Q8_BLOCK_SIZE],
+                &mut act_q8k_lora[..nb],
                 out,
                 None,
             );

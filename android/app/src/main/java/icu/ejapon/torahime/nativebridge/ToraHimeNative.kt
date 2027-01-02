@@ -94,4 +94,6 @@ object ToraHimeNative {
     external fun applySymbolWidth(text: String, state: String): String
     external fun setTypoProfileJson(json: String): Boolean
     external fun getTypoProfileJson(): String
+    external fun setAutoCursorInsideBrackets(enabled: Boolean)
+    external fun prewarmContextForGen(gen: Long): Boolean
 }

@@ -25,9 +25,63 @@ pub struct NagamochiTokenizer {
     merges: FxHashMap<(String, String), usize>,
     byte_to_char: [char; 256],
     char_to_byte: FxHashMap<char, u8>,
+    byte_to_id: [u32; 256],
+    id_merges: FxHashMap<(u32, u32), (usize, u32)>,
+    fast_bpe_ready: bool,
 }
 
 impl NagamochiTokenizer {
+    fn finalize(
+        vocab: FxHashMap<String, u32>,
+        id_to_token: Vec<String>,
+        merges: FxHashMap<(String, String), usize>,
+        byte_to_char: [char; 256],
+        char_to_byte: FxHashMap<char, u8>,
+    ) -> Self {
+        let mut byte_to_id = [UNK_ID; 256];
+        let mut fast_bpe_ready = true;
+        let mut buf = [0u8; 4];
+        for (b, &ch) in byte_to_char.iter().enumerate() {
+            let s = ch.encode_utf8(&mut buf);
+            if let Some(&id) = vocab.get(s) {
+                byte_to_id[b] = id;
+            } else {
+                fast_bpe_ready = false;
+            }
+        }
+        let mut id_merges = FxHashMap::with_capacity_and_hasher(merges.len(), Default::default());
+        if fast_bpe_ready {
+            let mut joined = String::new();
+            for ((a, b), &rank) in &merges {
+                let (Some(&ia), Some(&ib)) = (vocab.get(a), vocab.get(b)) else {
+                    fast_bpe_ready = false;
+                    id_merges.clear();
+                    break;
+                };
+                joined.clear();
+                joined.push_str(a);
+                joined.push_str(b);
+                if let Some(&im) = vocab.get(&joined) {
+                    id_merges.insert((ia, ib), (rank, im));
+                } else {
+                    fast_bpe_ready = false;
+                    id_merges.clear();
+                    break;
+                }
+            }
+        }
+        Self {
+            vocab,
+            id_to_token,
+            merges,
+            byte_to_char,
+            char_to_byte,
+            byte_to_id,
+            id_merges,
+            fast_bpe_ready,
+        }
+    }
+
     pub fn vocab_size(&self) -> usize {
         self.id_to_token.len()
     }
@@ -62,13 +116,7 @@ impl NagamochiTokenizer {
             }
         }
         let (byte_to_char, char_to_byte) = gpt2_byte_maps();
-        Ok(Self {
-            vocab,
-            id_to_token,
-            merges,
-            byte_to_char,
-            char_to_byte,
-        })
+        Ok(Self::finalize(vocab, id_to_token, merges, byte_to_char, char_to_byte))
     }
 
     pub fn from_tokenizer_json(path: &Path) -> Result<Self, NagamochiError> {
@@ -111,13 +159,7 @@ impl NagamochiTokenizer {
             }
         }
         let (byte_to_char, char_to_byte) = gpt2_byte_maps();
-        Ok(Self {
-            vocab,
-            id_to_token,
-            merges,
-            byte_to_char,
-            char_to_byte,
-        })
+        Ok(Self::finalize(vocab, id_to_token, merges, byte_to_char, char_to_byte))
     }
 
     /// Tiny deterministic byte-level tokenizer for synthetic unit tests.
@@ -139,13 +181,7 @@ impl NagamochiTokenizer {
             id_to_token.push(s.clone());
             vocab.insert(s, id);
         }
-        Self {
-            vocab,
-            id_to_token,
-            merges: FxHashMap::default(),
-            byte_to_char,
-            char_to_byte,
-        }
+        Self::finalize(vocab, id_to_token, FxHashMap::default(), byte_to_char, char_to_byte)
     }
 
     /// Encodes UTF-8 text into Nagamochi BPE token IDs (no BOS/EOS added).
@@ -153,6 +189,52 @@ impl NagamochiTokenizer {
         if text.is_empty() {
             return Vec::new();
         }
+        if self.fast_bpe_ready {
+            let mut ids: Vec<u32> = text
+                .as_bytes()
+                .iter()
+                .map(|&b| self.byte_to_id[b as usize])
+                .collect();
+            if !self.id_merges.is_empty() {
+                while ids.len() >= 2 {
+                    let mut best_rank = usize::MAX;
+                    let mut best_pair = (0u32, 0u32);
+                    let mut best_merged = 0u32;
+                    for w in ids.windows(2) {
+                        if let Some(&(rk, merged)) = self.id_merges.get(&(w[0], w[1])) {
+                            if rk < best_rank {
+                                best_rank = rk;
+                                best_pair = (w[0], w[1]);
+                                best_merged = merged;
+                            }
+                        }
+                    }
+                    if best_rank == usize::MAX {
+                        break;
+                    }
+                    let mut read = 0usize;
+                    let mut write = 0usize;
+                    let len = ids.len();
+                    while read < len {
+                        if read + 1 < len && ids[read] == best_pair.0 && ids[read + 1] == best_pair.1
+                        {
+                            ids[write] = best_merged;
+                            read += 2;
+                        } else {
+                            ids[write] = ids[read];
+                            read += 1;
+                        }
+                        write += 1;
+                    }
+                    ids.truncate(write);
+                }
+            }
+            return ids;
+        }
+        self.encode_string_loop(text)
+    }
+
+    fn encode_string_loop(&self, text: &str) -> Vec<u32> {
         let mut syms: Vec<String> = text
             .as_bytes()
             .iter()
@@ -188,6 +270,14 @@ impl NagamochiTokenizer {
             .collect()
     }
 
+    /// Reference slow string-based BPE encoder for parity testing against fast integer BPE.
+    pub fn encode_reference_slow(&self, text: &str) -> Vec<u32> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        self.encode_string_loop(text)
+    }
+
     /// Decodes token IDs back to UTF-8 (lossy on partial multi-byte sequences).
     pub fn decode(&self, ids: &[u32]) -> String {
         let mut bytes = Vec::with_capacity(ids.len() * 3);
@@ -206,17 +296,12 @@ impl NagamochiTokenizer {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// Builds prompt token IDs with optional on-demand dictionary prefix injections
-    /// (up to 4 `(kata_reading, surface)` pairs formatted as `\uEE00{kata}\uEE01{surface}`):
-    /// `[\uEE00 k \uEE01 s]* [\uEE04 ref] [\uEE02 left_ctx (<=40 chars)] [\uEE07 right_ctx (<=40 chars)] \uEE00 KATA \uEE01`
-    pub fn build_prompt_with_injections(
-        &self,
+    fn format_context_prefix_with_injections(
         dict_pairs: &[(String, String)],
         reference_text: Option<&str>,
         left_context: &str,
         right_context: &str,
-        katakana_reading: &str,
-    ) -> Vec<u32> {
+    ) -> String {
         let mut s = String::new();
         for (rk, surf) in dict_pairs.iter().take(4) {
             if !rk.is_empty() && !surf.is_empty() {
@@ -249,6 +334,43 @@ impl NagamochiTokenizer {
             }
         }
         s.push(MARK_READING_START);
+        s
+    }
+
+    /// Builds only the reusable context prefix ending at `\uEE00` (without reading or `\uEE01`).
+    pub fn build_context_prefix_with_injections(
+        &self,
+        dict_pairs: &[(String, String)],
+        reference_text: Option<&str>,
+        left_context: &str,
+        right_context: &str,
+    ) -> Vec<u32> {
+        let s = Self::format_context_prefix_with_injections(
+            dict_pairs,
+            reference_text,
+            left_context,
+            right_context,
+        );
+        self.encode(&s)
+    }
+
+    /// Builds prompt token IDs with optional on-demand dictionary prefix injections
+    /// (up to 4 `(kata_reading, surface)` pairs formatted as `\uEE00{kata}\uEE01{surface}`):
+    /// `[\uEE00 k \uEE01 s]* [\uEE04 ref] [\uEE02 left_ctx (<=40 chars)] [\uEE07 right_ctx (<=40 chars)] \uEE00 KATA \uEE01`
+    pub fn build_prompt_with_injections(
+        &self,
+        dict_pairs: &[(String, String)],
+        reference_text: Option<&str>,
+        left_context: &str,
+        right_context: &str,
+        katakana_reading: &str,
+    ) -> Vec<u32> {
+        let mut s = Self::format_context_prefix_with_injections(
+            dict_pairs,
+            reference_text,
+            left_context,
+            right_context,
+        );
         s.push_str(katakana_reading);
         s.push(MARK_OUTPUT_START);
         self.encode(&s)

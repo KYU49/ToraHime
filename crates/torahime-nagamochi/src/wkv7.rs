@@ -198,6 +198,93 @@ unsafe fn wkv7_step_head_neon(
         decay[j] = w_log[j].exp();
         kka[j] = kk[j] * a[j];
     }
+
+    // Single-pass specialization for head_dim == 64: keeps all 16 float32x4_t row lanes live in
+    // registers across pass 1 and pass 2 (zero double L1 load!).
+    if n == 64 {
+        macro_rules! load16 {
+            ($ptr:expr) => {
+                [
+                    vld1q_f32($ptr),
+                    vld1q_f32($ptr.add(4)),
+                    vld1q_f32($ptr.add(8)),
+                    vld1q_f32($ptr.add(12)),
+                    vld1q_f32($ptr.add(16)),
+                    vld1q_f32($ptr.add(20)),
+                    vld1q_f32($ptr.add(24)),
+                    vld1q_f32($ptr.add(28)),
+                    vld1q_f32($ptr.add(32)),
+                    vld1q_f32($ptr.add(36)),
+                    vld1q_f32($ptr.add(40)),
+                    vld1q_f32($ptr.add(44)),
+                    vld1q_f32($ptr.add(48)),
+                    vld1q_f32($ptr.add(52)),
+                    vld1q_f32($ptr.add(56)),
+                    vld1q_f32($ptr.add(60)),
+                ]
+            };
+        }
+        let d = load16!(decay.as_ptr());
+        let b = load16!(kka.as_ptr());
+        let kv = load16!(kk.as_ptr());
+        let km = load16!(k_mod.as_ptr());
+        let rv = load16!(r.as_ptr());
+
+        for i in 0..64 {
+            let rp = state.as_mut_ptr().add(i * 64);
+            let s = load16!(rp);
+
+            let mut sk0 = vmulq_f32(s[0], kv[0]);
+            let mut sk1 = vmulq_f32(s[1], kv[1]);
+            let mut sk2 = vmulq_f32(s[2], kv[2]);
+            let mut sk3 = vmulq_f32(s[3], kv[3]);
+            sk0 = vfmaq_f32(sk0, s[4], kv[4]);
+            sk1 = vfmaq_f32(sk1, s[5], kv[5]);
+            sk2 = vfmaq_f32(sk2, s[6], kv[6]);
+            sk3 = vfmaq_f32(sk3, s[7], kv[7]);
+            sk0 = vfmaq_f32(sk0, s[8], kv[8]);
+            sk1 = vfmaq_f32(sk1, s[9], kv[9]);
+            sk2 = vfmaq_f32(sk2, s[10], kv[10]);
+            sk3 = vfmaq_f32(sk3, s[11], kv[11]);
+            sk0 = vfmaq_f32(sk0, s[12], kv[12]);
+            sk1 = vfmaq_f32(sk1, s[13], kv[13]);
+            sk2 = vfmaq_f32(sk2, s[14], kv[14]);
+            sk3 = vfmaq_f32(sk3, s[15], kv[15]);
+            let sk = vdupq_n_f32(-vaddvq_f32(vaddq_f32(vaddq_f32(sk0, sk1), vaddq_f32(sk2, sk3))));
+            let vi = vdupq_n_f32(*v.get_unchecked(i));
+
+            let mut y0 = vdupq_n_f32(0.0);
+            let mut y1 = vdupq_n_f32(0.0);
+            let mut y2 = vdupq_n_f32(0.0);
+            let mut y3 = vdupq_n_f32(0.0);
+            macro_rules! upd4 {
+                ($idx:expr, $yacc:expr) => {{
+                    let nv = vfmaq_f32(vfmaq_f32(vmulq_f32(s[$idx], d[$idx]), sk, b[$idx]), vi, km[$idx]);
+                    vst1q_f32(rp.add($idx * 4), nv);
+                    $yacc = vfmaq_f32($yacc, nv, rv[$idx]);
+                }};
+            }
+            upd4!(0, y0);
+            upd4!(1, y1);
+            upd4!(2, y2);
+            upd4!(3, y3);
+            upd4!(4, y0);
+            upd4!(5, y1);
+            upd4!(6, y2);
+            upd4!(7, y3);
+            upd4!(8, y0);
+            upd4!(9, y1);
+            upd4!(10, y2);
+            upd4!(11, y3);
+            upd4!(12, y0);
+            upd4!(13, y1);
+            upd4!(14, y2);
+            upd4!(15, y3);
+            *out.get_unchecked_mut(i) = vaddvq_f32(vaddq_f32(vaddq_f32(y0, y1), vaddq_f32(y2, y3)));
+        }
+        return;
+    }
+
     for i in 0..n {
         let rp = state.as_mut_ptr().add(i * n);
         let mut sk_v = vdupq_n_f32(0.0);

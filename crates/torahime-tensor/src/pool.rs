@@ -22,6 +22,7 @@ const GEN_STEP: u64 = 1u64 << GEN_SHIFT;
 struct SharedState {
     state_word: AtomicU64,
     next_chunk: AtomicUsize,
+    sleeping_workers: AtomicUsize,
     shutdown: std::sync::atomic::AtomicBool,
     job: UnsafeCell<Option<JobDesc>>,
     wait_lock: Mutex<()>,
@@ -30,7 +31,7 @@ struct SharedState {
 }
 
 // SAFETY: `job` is written exclusively by the holder of `ThreadPool::dispatch_lock` while the
-// generation is even and `in_flight == 0`, published via `state_word.store(active_gen << 16, Release)`,
+// generation is even and `in_flight == 0`, published via `state_word.store(active_gen << 16, SeqCst)`,
 // and read by a worker only after successfully incrementing `in_flight` on that exact odd generation
 // with `AcqRel`. `parallel_for` closes the generation (odd -> even) and waits until `in_flight == 0`
 // before clearing `job` or returning (guaranteeing `desc.ctx` stays alive for every worker).
@@ -68,6 +69,7 @@ impl ThreadPool {
         let state = Arc::new(SharedState {
             state_word: AtomicU64::new(0),
             next_chunk: AtomicUsize::new(0),
+            sleeping_workers: AtomicUsize::new(0),
             shutdown: std::sync::atomic::AtomicBool::new(false),
             job: UnsafeCell::new(None),
             wait_lock: Mutex::new(()),
@@ -159,9 +161,10 @@ impl ThreadPool {
         self.state.next_chunk.store(0, Ordering::Relaxed);
         self.state
             .state_word
-            .store(active_gen << GEN_SHIFT, Ordering::Release);
+            .store(active_gen << GEN_SHIFT, Ordering::SeqCst);
 
-        {
+        // Skip futex syscall completely when all workers are spinning.
+        if self.state.sleeping_workers.load(Ordering::SeqCst) > 0 {
             let _g = self.state.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.state.cv.notify_all();
         }
@@ -243,14 +246,16 @@ fn worker_loop(state: Arc<SharedState>) {
             spins += 1;
         } else {
             let mut guard = state.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
-            while !state.shutdown.load(Ordering::Acquire) {
-                let cw = state.state_word.load(Ordering::Acquire);
+            state.sleeping_workers.fetch_add(1, Ordering::SeqCst);
+            while !state.shutdown.load(Ordering::SeqCst) {
+                let cw = state.state_word.load(Ordering::SeqCst);
                 let cg = cw >> GEN_SHIFT;
                 if (cg & 1) == 1 && cg != seen_gen {
                     break;
                 }
                 guard = state.cv.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
+            state.sleeping_workers.fetch_sub(1, Ordering::SeqCst);
             drop(guard);
             spins = 0;
         }
@@ -259,7 +264,7 @@ fn worker_loop(state: Arc<SharedState>) {
 
 impl Drop for ThreadPool {
     fn drop(&mut self) {
-        self.state.shutdown.store(true, Ordering::Release);
+        self.state.shutdown.store(true, Ordering::SeqCst);
         {
             let _g = self.state.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.state.cv.notify_all();

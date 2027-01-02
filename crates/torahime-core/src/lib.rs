@@ -235,6 +235,7 @@ pub struct ToraHimeEngine {
     last_glide_alternates: Vec<String>,
     last_typo_map: FxHashMap<String, String>,
     incognito: bool,
+    pub auto_cursor_inside_brackets: bool,
     pub has_explicit_correction: bool,
     pub english_suggestion: Option<String>,
     pub last_state: LiveConversionState,
@@ -279,6 +280,7 @@ impl ToraHimeEngine {
             last_glide_alternates: Vec::new(),
             last_typo_map: FxHashMap::default(),
             incognito: false,
+            auto_cursor_inside_brackets: true,
             has_explicit_correction: false,
             english_suggestion: None,
             last_state: LiveConversionState {
@@ -410,6 +412,40 @@ impl ToraHimeEngine {
     pub fn update_surrounding_text(&mut self, left: &str, right: &str) {
         self.left_context = left.to_string();
         self.right_context = right.to_string();
+    }
+
+    pub fn prewarm_context_cancellable(&mut self, cancel: Option<&AtomicBool>) -> bool {
+        if !self.reading.is_empty() {
+            return false;
+        }
+        let left = &self.left_context;
+        let right = &self.right_context;
+        match self.mode {
+            EngineMode::TorahimeEngineOnly => {
+                if let Some(ref mut te) = self.torahime_engine {
+                    te.prewarm_context_cancellable(left, right, cancel)
+                } else {
+                    false
+                }
+            }
+            EngineMode::NagamochiOnly => {
+                if let Some(ref mut ng) = self.nagamochi {
+                    ng.prewarm_context_cancellable(left, right, cancel)
+                } else {
+                    false
+                }
+            }
+            EngineMode::Hybrid => {
+                if let Some(ref mut ng) = self.nagamochi {
+                    ng.prewarm_context_cancellable(left, right, cancel)
+                } else if let Some(ref mut te) = self.torahime_engine {
+                    te.prewarm_context_cancellable(left, right, cancel)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
     }
 
     fn unfreeze_from(&mut self, r_pos: usize) {
@@ -591,6 +627,7 @@ impl ToraHimeEngine {
         }
         let r_len = self.reading.chars().count();
         self.cursor_pos = self.cursor_pos.min(r_len);
+        let insert_start = self.cursor_pos;
         if self.cursor_pos >= r_len {
             self.reading.push_str(text);
             self.cursor_pos = self.reading.chars().count();
@@ -604,6 +641,24 @@ impl ToraHimeEngine {
             self.display_pinned.clear();
             self.display_forbidden.clear();
             self.cursor_pos += ins_chars;
+        }
+        if self.auto_cursor_inside_brackets {
+            if is_matched_bracket_pair_str(text) {
+                let split_pos = insert_start + 1;
+                self.cursor_pos = split_pos;
+                self.constraints.forbidden.remove(&split_pos);
+                self.constraints.pinned.insert(split_pos);
+            } else if text.chars().count() == 1 && insert_start > 0 {
+                let ch = text.chars().next().unwrap();
+                if let Some((open, close, false)) = matching_bracket_pair(ch) {
+                    let chars_after: Vec<char> = self.reading.chars().collect();
+                    if chars_after.get(insert_start - 1) == Some(&open)
+                        && chars_after.get(insert_start + 1) != Some(&close)
+                    {
+                        self.cursor_pos = insert_start;
+                    }
+                }
+            }
         }
         self.english_suggestion = None;
         self.last_glide_alternates.clear();
@@ -1151,6 +1206,252 @@ impl ToraHimeEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn convert_rwkv_gap_with_constraints(
+        &mut self,
+        use_torahime_engine: bool,
+        gap_reading: &str,
+        gap_left_ctx: &str,
+        gap_right_ctx: &str,
+        local_constraints: &BoundaryConstraints,
+        cancel: Option<&AtomicBool>,
+    ) -> Option<(Vec<(usize, usize, String, String)>, bool, bool, bool)> {
+        let g_chars: Vec<char> = gap_reading.chars().collect();
+        let g_len = g_chars.len();
+        if g_len == 0 {
+            return Some((Vec::new(), false, false, false));
+        }
+
+        let mut split_points = Vec::with_capacity(local_constraints.pinned.len() + 2);
+        split_points.push(0usize);
+        for &p in local_constraints.pinned.range(1..g_len) {
+            split_points.push(p);
+        }
+        split_points.push(g_len);
+
+        let mut cur_left = gap_left_ctx.to_string();
+        let mut out_segs: Vec<(usize, usize, String, String)> = Vec::new();
+        let mut used_mitsume_neural = false;
+        let mut used_nagamochi = false;
+        let mut used_rag = false;
+        let empty_display_set = BTreeSet::new();
+
+        for win in split_points.windows(2) {
+            if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+                return None;
+            }
+            let sub_start = win[0];
+            let sub_end = win[1];
+            if sub_end <= sub_start {
+                continue;
+            }
+            let sub_reading: String = g_chars[sub_start..sub_end].iter().collect();
+            let sub_len = sub_end - sub_start;
+            let mut sub_bc = BoundaryConstraints::default();
+            for &f in local_constraints.forbidden.range((sub_start + 1)..sub_end) {
+                sub_bc.forbidden.insert(f - sub_start);
+            }
+            let sub_right = if sub_end == g_len { gap_right_ctx } else { "" };
+
+            let exact_user_special = if use_torahime_engine {
+                self.mitsume
+                    .user_lexicon
+                    .lookup(&sub_reading)
+                    .iter()
+                    .find(|(surf, _)| {
+                        !self.mitsume.user_lexicon.is_suppressed(&sub_reading, surf)
+                            && (surf.contains('@')
+                                || surf.contains("://")
+                                || surf.chars().any(|c| {
+                                    !('\u{3040}'..='\u{30FF}').contains(&c)
+                                        && !('\u{3400}'..='\u{9FFF}').contains(&c)
+                                        && !c.is_ascii_alphanumeric()
+                                }))
+                    })
+                    .map(|(surf, _)| surf.clone())
+            } else {
+                None
+            };
+
+            let has_kana = sub_reading.chars().any(|c| {
+                ('\u{3041}'..='\u{309F}').contains(&c)
+                    || ('\u{30A1}'..='\u{30FA}').contains(&c)
+            });
+            let target_rwkv_loaded = if use_torahime_engine {
+                self.torahime_engine.is_some()
+            } else {
+                self.nagamochi.is_some()
+            };
+
+            let sub_segs: Vec<(usize, usize, String, String)> =
+                if let Some(direct_surf) = exact_user_special {
+                    vec![(0, sub_len, sub_reading.clone(), direct_surf)]
+                } else if has_kana && target_rwkv_loaded {
+                    let kata = hira_to_kata(&sub_reading);
+                    let gen = if use_torahime_engine {
+                        let injections = collect_dict_injections(
+                            &sub_reading,
+                            &self.mitsume.dict,
+                            &self.mitsume.user_lexicon,
+                            &self.mitsume.addon_lexicon,
+                        );
+                        let te = self.torahime_engine.as_mut().unwrap();
+                        te.generate_cancellable_with_injections(
+                            &kata,
+                            &cur_left,
+                            sub_right,
+                            &injections,
+                            sub_len * 3 + 8,
+                            self.hybrid_cfg.nagamochi_budget_ms,
+                            cancel,
+                        )?
+                    } else {
+                        let ng = self.nagamochi.as_mut().unwrap();
+                        ng.generate_cancellable(
+                            &kata,
+                            &cur_left,
+                            sub_right,
+                            sub_len * 3 + 8,
+                            self.hybrid_cfg.nagamochi_budget_ms,
+                            cancel,
+                        )?
+                    };
+                    let suppressed = use_torahime_engine
+                        && !gen.text.is_empty()
+                        && self.mitsume.user_lexicon.is_suppressed(&sub_reading, &gen.text);
+                    if !gen.text.is_empty() && !suppressed {
+                        let raw_segs = segment_surface_with_reading(
+                            &sub_reading,
+                            &gen.text,
+                            &empty_display_set,
+                            &empty_display_set,
+                        );
+                        if !sub_bc.forbidden.is_empty()
+                            && violates_forbidden_reading_boundaries(&raw_segs, &sub_bc.forbidden)
+                        {
+                            let conv = self.mitsume.convert_with_options(
+                                &sub_reading,
+                                &cur_left,
+                                sub_right,
+                                &sub_bc,
+                                1,
+                                true,
+                                torahime_mitsume::config::MAX_CONTEXT,
+                                cancel,
+                            )?;
+                            let mitsume_segs: Vec<(usize, usize, String, String)> = conv
+                                .candidates
+                                .first()
+                                .map(|c| {
+                                    c.segments
+                                        .iter()
+                                        .map(|s| {
+                                            (
+                                                s.reading_start,
+                                                s.reading_end,
+                                                s.reading.clone(),
+                                                s.surface.clone(),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let mitsume_surface: String =
+                                mitsume_segs.iter().map(|s| s.3.as_str()).collect();
+                            if !mitsume_segs.is_empty()
+                                && (mitsume_surface != sub_reading
+                                    || !violates_forbidden_reading_boundaries(
+                                        &mitsume_segs,
+                                        &sub_bc.forbidden,
+                                    ))
+                            {
+                                used_mitsume_neural |= conv.used_neural;
+                                enforce_forbidden_reading_boundaries(
+                                    mitsume_segs,
+                                    &sub_bc.forbidden,
+                                )
+                            } else {
+                                used_nagamochi = true;
+                                used_rag |= gen.used_correction_rag;
+                                enforce_forbidden_reading_boundaries(raw_segs, &sub_bc.forbidden)
+                            }
+                        } else {
+                            used_nagamochi = true;
+                            used_rag |= gen.used_correction_rag;
+                            raw_segs
+                        }
+                    } else {
+                        let conv = self.mitsume.convert_with_options(
+                            &sub_reading,
+                            &cur_left,
+                            sub_right,
+                            &sub_bc,
+                            1,
+                            true,
+                            torahime_mitsume::config::MAX_CONTEXT,
+                            cancel,
+                        )?;
+                        used_mitsume_neural |= conv.used_neural;
+                        let m_segs = conv
+                            .candidates
+                            .first()
+                            .map(|c| {
+                                c.segments
+                                    .iter()
+                                    .map(|s| {
+                                        (
+                                            s.reading_start,
+                                            s.reading_end,
+                                            s.reading.clone(),
+                                            s.surface.clone(),
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        enforce_forbidden_reading_boundaries(m_segs, &sub_bc.forbidden)
+                    }
+                } else {
+                    let conv = self.mitsume.convert_with_options(
+                        &sub_reading,
+                        &cur_left,
+                        sub_right,
+                        &sub_bc,
+                        1,
+                        true,
+                        torahime_mitsume::config::MAX_CONTEXT,
+                        cancel,
+                    )?;
+                    used_mitsume_neural |= conv.used_neural;
+                    let m_segs = conv
+                        .candidates
+                        .first()
+                        .map(|c| {
+                            c.segments
+                                .iter()
+                                .map(|s| {
+                                    (
+                                        s.reading_start,
+                                        s.reading_end,
+                                        s.reading.clone(),
+                                        s.surface.clone(),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    enforce_forbidden_reading_boundaries(m_segs, &sub_bc.forbidden)
+                };
+
+            for (rs, re, r, s) in sub_segs {
+                cur_left.push_str(&s);
+                out_segs.push((rs + sub_start, re + sub_start, r, s));
+            }
+        }
+
+        Some((out_segs, used_mitsume_neural, used_nagamochi, used_rag))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn convert_gap_with_mode(
         &mut self,
         gap_reading: &str,
@@ -1233,98 +1534,18 @@ impl ToraHimeEngine {
             }
             EngineMode::TorahimeEngineOnly => {
                 if allow_heavy {
-                    // Method C: Exact user dictionary entry for special non-standard outputs (emails, kaomoji, URLs, short custom terms).
-                    let exact_user_special = self
-                        .mitsume
-                        .user_lexicon
-                        .lookup(gap_reading)
-                        .iter()
-                        .find(|(surf, _)| {
-                            !self.mitsume.user_lexicon.is_suppressed(gap_reading, surf)
-                                && (surf.contains('@')
-                                    || surf.contains("://")
-                                    || surf.chars().any(|c| !('\u{3040}'..='\u{30FF}').contains(&c) && !('\u{3400}'..='\u{9FFF}').contains(&c) && !c.is_ascii_alphanumeric()))
-                        })
-                        .map(|(surf, _)| surf.clone());
-                    let has_kana = gap_reading.chars().any(|c| {
-                        ('\u{3041}'..='\u{309F}').contains(&c)
-                            || ('\u{30A1}'..='\u{30FA}').contains(&c)
-                    });
-                    if let Some(direct_surf) = exact_user_special {
-                        vec![(0, g_len, gap_reading.to_string(), direct_surf)]
-                    } else if has_kana && self.torahime_engine.is_some() {
-                        let injections = collect_dict_injections(
-                            gap_reading,
-                            &self.mitsume.dict,
-                            &self.mitsume.user_lexicon,
-                            &self.mitsume.addon_lexicon,
-                        );
-                        let kata = hira_to_kata(gap_reading);
-                        let te = self.torahime_engine.as_mut().unwrap();
-                        let gen = te.generate_cancellable_with_injections(
-                            &kata,
-                            gap_left_ctx,
-                            gap_right_ctx,
-                            &injections,
-                            g_len * 3 + 8,
-                            self.hybrid_cfg.nagamochi_budget_ms,
-                            cancel,
-                        )?;
-                        let suppressed = !gen.text.is_empty()
-                            && self.mitsume.user_lexicon.is_suppressed(gap_reading, &gen.text);
-                        if !gen.text.is_empty() && !suppressed {
-                            used_nagamochi = true;
-                            used_rag = gen.used_correction_rag;
-                            segment_surface_with_reading(
-                                gap_reading,
-                                &gen.text,
-                                &self.display_pinned,
-                                &self.display_forbidden,
-                            )
-                        } else {
-                            let conv = self.mitsume.convert_with_options(
-                                gap_reading,
-                                gap_left_ctx,
-                                gap_right_ctx,
-                                local_constraints,
-                                1,
-                                true,
-                                torahime_mitsume::config::MAX_CONTEXT,
-                                cancel,
-                            )?;
-                            used_mitsume_neural = conv.used_neural;
-                            conv.candidates
-                                .first()
-                                .map(|c| {
-                                    c.segments
-                                        .iter()
-                                        .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        }
-                    } else {
-                        let conv = self.mitsume.convert_with_options(
-                            gap_reading,
-                            gap_left_ctx,
-                            gap_right_ctx,
-                            local_constraints,
-                            1,
-                            true,
-                            torahime_mitsume::config::MAX_CONTEXT,
-                            cancel,
-                        )?;
-                        used_mitsume_neural = conv.used_neural;
-                        conv.candidates
-                            .first()
-                            .map(|c| {
-                                c.segments
-                                    .iter()
-                                    .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    }
+                    let (segs, um, un, ur) = self.convert_rwkv_gap_with_constraints(
+                        true,
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        cancel,
+                    )?;
+                    used_mitsume_neural = um;
+                    used_nagamochi = un;
+                    used_rag = ur;
+                    segs
                 } else {
                     let conv = self.mitsume.convert_with_options(
                         gap_reading,
@@ -1350,73 +1571,18 @@ impl ToraHimeEngine {
             }
             EngineMode::NagamochiOnly => {
                 if allow_heavy {
-                    let has_kana = gap_reading.chars().any(|c| {
-                        ('\u{3041}'..='\u{309F}').contains(&c)
-                            || ('\u{30A1}'..='\u{30FA}').contains(&c)
-                    });
-                    if has_kana {
-                        if let Some(ref mut ng) = self.nagamochi {
-                            let kata = hira_to_kata(gap_reading);
-                            let gen = ng.generate_cancellable(
-                                &kata,
-                                gap_left_ctx,
-                                gap_right_ctx,
-                                g_len * 3 + 8,
-                                self.hybrid_cfg.nagamochi_budget_ms,
-                                cancel,
-                            )?;
-                            used_nagamochi = true;
-                            used_rag = gen.used_correction_rag;
-                            segment_surface_with_reading(
-                                gap_reading,
-                                &gen.text,
-                                &self.display_pinned,
-                                &self.display_forbidden,
-                            )
-                        } else {
-                            let conv = self.mitsume.convert_with_options(
-                                gap_reading,
-                                gap_left_ctx,
-                                gap_right_ctx,
-                                local_constraints,
-                                1,
-                                true,
-                                torahime_mitsume::config::MAX_CONTEXT,
-                                cancel,
-                            )?;
-                            used_mitsume_neural = conv.used_neural;
-                            conv.candidates
-                                .first()
-                                .map(|c| {
-                                    c.segments
-                                        .iter()
-                                        .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
-                                        .collect()
-                                })
-                                .unwrap_or_default()
-                        }
-                    } else {
-                        let conv = self.mitsume.convert_with_options(
-                            gap_reading,
-                            gap_left_ctx,
-                            gap_right_ctx,
-                            local_constraints,
-                            1,
-                            true,
-                            torahime_mitsume::config::MAX_CONTEXT,
-                            cancel,
-                        )?;
-                        used_mitsume_neural = conv.used_neural;
-                        conv.candidates
-                            .first()
-                            .map(|c| {
-                                c.segments
-                                    .iter()
-                                    .map(|s| (s.reading_start, s.reading_end, s.reading.clone(), s.surface.clone()))
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    }
+                    let (segs, um, un, ur) = self.convert_rwkv_gap_with_constraints(
+                        false,
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        cancel,
+                    )?;
+                    used_mitsume_neural = um;
+                    used_nagamochi = un;
+                    used_rag = ur;
+                    segs
                 } else {
                     let conv = self.mitsume.convert_with_options(
                         gap_reading,
@@ -1441,35 +1607,28 @@ impl ToraHimeEngine {
                 }
             }
             EngineMode::Hybrid => {
-                if !self.mitsume.has_full_dict() && allow_heavy && g_len <= 36 {
-                    let rwkv = self.nagamochi.as_mut().or(self.torahime_engine.as_mut());
-                    if let Some(ng) = rwkv {
-                        let kata = hira_to_kata(gap_reading);
-                        let gen = ng.generate_cancellable(
-                            &kata,
-                            gap_left_ctx,
-                            gap_right_ctx,
-                            g_len * 3 + 8,
-                            self.hybrid_cfg.nagamochi_budget_ms,
-                            cancel,
-                        )?;
-                        used_nagamochi = true;
-                        used_rag = gen.used_correction_rag;
-                        let segs = segment_surface_with_reading(
-                            gap_reading,
-                            &gen.text,
-                            &self.display_pinned,
-                            &self.display_forbidden,
-                        );
-                        return Some((
-                            segs.into_iter()
-                                .map(|(rs, re, r, s)| (rs + gap_start, re + gap_start, r, s))
-                                .collect(),
-                            false,
-                            used_nagamochi,
-                            used_rag,
-                        ));
-                    }
+                if !self.mitsume.has_full_dict()
+                    && allow_heavy
+                    && g_len <= 36
+                    && (self.nagamochi.is_some() || self.torahime_engine.is_some())
+                {
+                    let use_te = self.nagamochi.is_none();
+                    let (segs, um, un, ur) = self.convert_rwkv_gap_with_constraints(
+                        use_te,
+                        gap_reading,
+                        gap_left_ctx,
+                        gap_right_ctx,
+                        local_constraints,
+                        cancel,
+                    )?;
+                    return Some((
+                        segs.into_iter()
+                            .map(|(rs, re, r, s)| (rs + gap_start, re + gap_start, r, s))
+                            .collect(),
+                        um,
+                        un,
+                        ur,
+                    ));
                 }
                 let conv = if allow_heavy {
                     self.mitsume.convert_with_options(
@@ -2112,8 +2271,6 @@ impl ToraHimeEngine {
                 if r_pos > 0 && r_pos < r_len {
                     target_rpos = Some((r_pos, seg.reading_start, true));
                 }
-                self.display_pinned.remove(&display_idx);
-                self.display_forbidden.insert(display_idx);
                 break;
             }
         }
@@ -2128,41 +2285,12 @@ impl ToraHimeEngine {
                         let r_pos = seg.reading_start + off;
                         target_rpos = Some((r_pos, seg.reading_start, false));
                     }
-                    self.display_forbidden.remove(&display_idx);
-                    self.display_pinned.insert(display_idx);
                     break;
                 }
             }
         }
 
         let Some((r_pos, affect_start, is_merge)) = target_rpos else {
-            // In RWKV-direct modes a display-only toggle may still exist.
-            if self.mode.is_rwkv_direct()
-                && self.last_state.reading == self.reading
-                && !self.last_state.display_text.is_empty()
-            {
-                let start = Instant::now();
-                let surface = self.last_state.display_text.clone();
-                let used_mitsume = self.last_state.used_mitsume_neural;
-                let used_ng = self.last_state.used_nagamochi;
-                let used_rag = self.last_state.used_correction_rag;
-                let segs: Vec<_> = segment_surface_with_reading(
-                    &self.reading,
-                    &surface,
-                    &self.display_pinned,
-                    &self.display_forbidden,
-                )
-                .into_iter()
-                .map(|(rs, re, r, s)| (rs, re, r, s, false))
-                .collect();
-                return self.finalize_live_state_locked(
-                    segs,
-                    used_mitsume,
-                    used_ng,
-                    used_rag,
-                    start.elapsed().as_micros() as u64,
-                );
-            }
             return self.last_state.clone();
         };
 
@@ -2179,136 +2307,27 @@ impl ToraHimeEngine {
             self.constraints.forbidden.remove(&r_pos);
             self.constraints.pinned.insert(r_pos);
         }
+        self.display_pinned.clear();
+        self.display_forbidden.clear();
         self.unfreeze_from(affect_start);
         self.human_boundary_positions.insert(r_pos);
 
-        if self.mode.is_rwkv_direct()
-            && self.last_state.mode == self.mode
-            && self.last_state.reading == self.reading
-            && !self.last_state.display_text.is_empty()
-        {
-            let start = Instant::now();
-            let surface = self.last_state.display_text.clone();
-            let used_mitsume = self.last_state.used_mitsume_neural;
-            let used_ng = self.last_state.used_nagamochi;
-            let used_rag = self.last_state.used_correction_rag;
-            let segs: Vec<_> = segment_surface_with_reading(
-                &self.reading,
-                &surface,
-                &self.display_pinned,
-                &self.display_forbidden,
-            )
-            .into_iter()
-            .map(|(rs, re, r, s)| (rs, re, r, s, false))
-            .collect();
-            return self.finalize_live_state_locked(
-                segs,
-                used_mitsume,
-                used_ng,
-                used_rag,
-                start.elapsed().as_micros() as u64,
-            );
+        if self.is_rwkv_direct_loaded() {
+            self.convert_live()
+        } else {
+            self.convert_live_fast()
         }
-        self.convert_live_fast()
     }
 
     /// Toggles a `|` divider directly at a reading character boundary index,
-    /// preserving all non-conflicting human overrides, previously validated prefix segments,
-    /// and existing RWKV surface/segments when in `NagamochiOnly` / `TorahimeEngineOnly` mode.
+    /// preserving all non-conflicting human overrides and previously validated prefix segments,
+    /// and reconverting atomically with the updated constraints.
     pub fn toggle_boundary_at_reading_pos(&mut self, r_pos: usize) -> LiveConversionState {
         let n = self.reading.chars().count();
         if r_pos == 0 || r_pos >= n {
             return self.convert_live_fast();
         }
         self.push_undo_snapshot();
-
-        if self.mode.is_rwkv_direct()
-            && self.last_state.mode == self.mode
-            && self.last_state.reading == self.reading
-            && !self.last_state.segments.is_empty()
-        {
-            let start = Instant::now();
-            let used_mitsume = self.last_state.used_mitsume_neural;
-            let used_ng = self.last_state.used_nagamochi;
-            let used_rag = self.last_state.used_correction_rag;
-            let old_segs = self.last_state.segments.clone();
-            let mut next_segs: Vec<(usize, usize, String, String, bool)> = Vec::new();
-            let mut i = 0usize;
-            let mut changed = false;
-            while i < old_segs.len() {
-                let s = &old_segs[i];
-                if !changed && s.reading_end == r_pos && i + 1 < old_segs.len() {
-                    let next = &old_segs[i + 1];
-                    next_segs.push((
-                        s.reading_start,
-                        next.reading_end,
-                        format!("{}{}", s.reading, next.reading),
-                        format!("{}{}", s.surface, next.surface),
-                        false,
-                    ));
-                    self.display_pinned.remove(&s.display_end);
-                    self.display_forbidden.insert(s.display_end);
-                    self.constraints.pinned.remove(&r_pos);
-                    self.constraints.forbidden.insert(r_pos);
-                    i += 2;
-                    changed = true;
-                } else if !changed && s.reading_start < r_pos && r_pos < s.reading_end {
-                    let r_chars: Vec<char> = s.reading.chars().collect();
-                    let s_chars: Vec<char> = s.surface.chars().collect();
-                    let r_span = r_chars.len().max(1);
-                    let s_len = s_chars.len();
-                    let r_cut = (r_pos - s.reading_start).clamp(1, r_span - 1);
-                    let left_r: String = r_chars[..r_cut].iter().collect();
-                    let right_r: String = r_chars[r_cut..].iter().collect();
-                    let (left_s, right_s) = if s_len >= 2 {
-                        let pos = align_surface_to_reading(&r_chars, &s_chars);
-                        let mut d_cut = 1usize;
-                        let mut best_diff = usize::MAX;
-                        for d in 1..s_len {
-                            let diff = pos[d].abs_diff(r_cut);
-                            if diff < best_diff {
-                                best_diff = diff;
-                                d_cut = d;
-                            }
-                        }
-                        (
-                            s_chars[..d_cut].iter().collect::<String>(),
-                            s_chars[d_cut..].iter().collect::<String>(),
-                        )
-                    } else {
-                        (left_r.clone(), right_r.clone())
-                    };
-                    let d_split = s.display_start + left_s.chars().count();
-                    self.display_forbidden.remove(&d_split);
-                    self.display_pinned.insert(d_split);
-                    self.constraints.forbidden.remove(&r_pos);
-                    self.constraints.pinned.insert(r_pos);
-                    next_segs.push((s.reading_start, r_pos, left_r, left_s, false));
-                    next_segs.push((r_pos, s.reading_end, right_r, right_s, false));
-                    i += 1;
-                    changed = true;
-                } else {
-                    next_segs.push((
-                        s.reading_start,
-                        s.reading_end,
-                        s.reading.clone(),
-                        s.surface.clone(),
-                        s.locked,
-                    ));
-                    i += 1;
-                }
-            }
-            if changed {
-                self.human_boundary_positions.insert(r_pos);
-                return self.finalize_live_state_locked(
-                    next_segs,
-                    used_mitsume,
-                    used_ng,
-                    used_rag,
-                    start.elapsed().as_micros() as u64,
-                );
-            }
-        }
 
         let existing_seg = self
             .last_state
@@ -2325,8 +2344,6 @@ impl ToraHimeEngine {
             self.unfreeze_from(affect_start);
             self.constraints.pinned.remove(&r_pos);
             self.constraints.forbidden.insert(r_pos);
-            self.display_pinned.remove(&left_seg.display_end);
-            self.display_forbidden.insert(left_seg.display_end);
         } else {
             // Split: insert divider at `r_pos`, drop only override strictly spanning `r_pos`.
             let enclosing = self
@@ -2342,8 +2359,14 @@ impl ToraHimeEngine {
             self.constraints.forbidden.remove(&r_pos);
             self.constraints.pinned.insert(r_pos);
         }
+        self.display_pinned.clear();
+        self.display_forbidden.clear();
         self.human_boundary_positions.insert(r_pos);
-        self.convert_live_fast()
+        if self.is_rwkv_direct_loaded() {
+            self.convert_live()
+        } else {
+            self.convert_live_fast()
+        }
     }
 
     /// Returns ranked alternative candidates for segment `seg_idx` immediately (< 2 ms, no Nagamochi stall).
@@ -2573,11 +2596,11 @@ impl ToraHimeEngine {
         // Case A: Selecting a literal symbol/bracket (e.g. `「」`, `（）`, `→`) replaces the underlying
         // reading span so editing inside `「」` inserts `「あいうえお」` instead of `かっあいうえおこ`.
         if seg.reading != surface && is_literal_symbol_surface(surface) {
-            let s_chars: Vec<char> = surface.chars().collect();
-            let is_matched_pair = s_chars.len() == 2
-                && matching_bracket_pair(s_chars[0])
-                    .map_or(false, |(o, c, is_open)| is_open && o == s_chars[0] && c == s_chars[1]);
+            let is_matched_pair = is_matched_bracket_pair_str(surface);
             self.replace_reading_span(seg.reading_start, seg.reading_end, surface, is_matched_pair);
+            if is_matched_pair && self.auto_cursor_inside_brackets {
+                self.cursor_pos = seg.reading_start + 1;
+            }
             return if self.is_rwkv_direct_loaded() {
                 self.convert_rwkv_carryover_preview(true)
             } else {
@@ -2908,6 +2931,44 @@ impl ToraHimeEngine {
             te.set_incognito(incognito);
         }
     }
+
+    pub fn set_auto_cursor_inside_brackets(&mut self, enabled: bool) {
+        self.auto_cursor_inside_brackets = enabled;
+    }
+}
+
+fn violates_forbidden_reading_boundaries(
+    segs: &[(usize, usize, String, String)],
+    forbidden: &BTreeSet<usize>,
+) -> bool {
+    if segs.len() <= 1 || forbidden.is_empty() {
+        return false;
+    }
+    segs[..segs.len() - 1]
+        .iter()
+        .any(|s| forbidden.contains(&s.1))
+}
+
+fn enforce_forbidden_reading_boundaries(
+    segs: Vec<(usize, usize, String, String)>,
+    forbidden: &BTreeSet<usize>,
+) -> Vec<(usize, usize, String, String)> {
+    if segs.len() <= 1 || forbidden.is_empty() {
+        return segs;
+    }
+    let mut out: Vec<(usize, usize, String, String)> = Vec::with_capacity(segs.len());
+    for seg in segs {
+        if let Some(prev) = out.last_mut() {
+            if forbidden.contains(&prev.1) && prev.1 == seg.0 {
+                prev.1 = seg.1;
+                prev.2.push_str(&seg.2);
+                prev.3.push_str(&seg.3);
+                continue;
+            }
+        }
+        out.push(seg);
+    }
+    out
 }
 
 fn is_literal_symbol_surface(s: &str) -> bool {
@@ -2931,12 +2992,16 @@ fn matching_bracket_pair(ch: char) -> Option<(char, char, bool)> {
         ('〈', '〉'),
         ('《', '》'),
         ('〔', '〕'),
+        ('〖', '〗'),
+        ('〚', '〛'),
         ('［', '］'),
         ('[', ']'),
         ('｛', '｝'),
         ('{', '}'),
         ('＜', '＞'),
         ('<', '>'),
+        ('“', '”'),
+        ('‘', '’'),
     ];
     for &(o, c) in PAIRS {
         if ch == o {
@@ -2947,6 +3012,14 @@ fn matching_bracket_pair(ch: char) -> Option<(char, char, bool)> {
         }
     }
     None
+}
+
+fn is_matched_bracket_pair_str(s: &str) -> bool {
+    let mut chars = s.chars();
+    let (Some(o), Some(c), None) = (chars.next(), chars.next(), chars.next()) else {
+        return false;
+    };
+    matching_bracket_pair(o).map_or(false, |(po, pc, is_open)| is_open && po == o && pc == c)
 }
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -3679,10 +3752,10 @@ mod tests {
         let after_pick = eng.select_segment_candidate(0, "「」");
         assert_eq!(eng.reading, "「」");
         assert_eq!(after_pick.display_text, "「」");
+        assert_eq!(after_pick.cursor_reading_pos, 1, "cursor should auto-move inside 「」");
         assert_eq!(after_pick.segments.len(), 2, "expected split pair segments: {:?}", after_pick.segments);
 
-        // Move cursor between 「 and 」 and type あいうえお -> 「あいうえお」 (NOT かっあいうえおこ!).
-        eng.move_cursor(-1);
+        // Cursor is already between 「 and 」 so typing あいうえお -> 「あいうえお」 (NOT かっあいうえおこ!).
         eng.append_kana("あいうえお");
         let inserted = eng.convert_live_fast();
         assert_eq!(inserted.display_text, "「あいうえお」");
@@ -3701,7 +3774,45 @@ mod tests {
     }
 
     #[test]
-    fn test_nagamochi_only_boundary_toggle_preserves_surface() {
+    fn test_auto_cursor_inside_brackets_variants() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+
+        // Pair insertion from symbol palette moves cursor inside and pins split boundary.
+        eng.append_kana("()");
+        let st_pair = eng.convert_live_fast();
+        assert_eq!(st_pair.display_text, "()");
+        assert_eq!(st_pair.cursor_reading_pos, 1);
+        assert_eq!(st_pair.segments.len(), 2);
+        eng.append_kana("x");
+        assert_eq!(eng.convert_live_fast().display_text, "(x)");
+
+        // Consecutive open + close brackets move cursor inside.
+        eng.clear_composing();
+        eng.append_kana("（");
+        eng.append_kana("）");
+        assert_eq!(eng.cursor_pos, 1);
+        eng.append_kana("y");
+        assert_eq!(eng.convert_live_fast().display_text, "（y）");
+
+        // When disabled, cursor remains at the end.
+        eng.clear_composing();
+        eng.set_auto_cursor_inside_brackets(false);
+        eng.append_kana("()");
+        assert_eq!(eng.cursor_pos, 2);
+        eng.clear_composing();
+        eng.append_kana("(");
+        eng.append_kana(")");
+        assert_eq!(eng.cursor_pos, 2);
+        eng.clear_composing();
+        eng.append_kana("かっこ");
+        let _ = eng.convert_live_fast();
+        let after_pick = eng.select_segment_candidate(0, "「」");
+        assert_eq!(after_pick.cursor_reading_pos, 2);
+    }
+
+    #[test]
+    fn test_nagamochi_only_boundary_toggle_reconverts_constraints() {
         let mut eng = ToraHimeEngine::new_fallback();
         eng.set_mode(EngineMode::NagamochiOnly);
         eng.reading = "きょうはいいてんき".into();
@@ -3726,15 +3837,52 @@ mod tests {
             frozen_reading_len: 0,
         };
         let merged = eng.toggle_boundary_at_reading_pos(3);
-        assert_eq!(merged.display_text, "今日はいい天気");
-        assert!(merged.used_nagamochi);
-        assert_eq!(merged.segments.len(), 2);
-        assert_eq!(merged.segments[0].surface, "今日はいい");
+        assert!(eng.constraints.forbidden.contains(&3));
+        assert!(merged.segments.iter().all(|s| s.reading_end != 3 || s.reading_end == 9));
 
-        let split = eng.toggle_boundary_at_reading_pos(4);
-        assert_eq!(split.display_text, "今日はいい天気");
-        assert!(split.used_nagamochi);
-        assert_eq!(split.segments.len(), 3);
+        let split_pos = merged
+            .segments
+            .iter()
+            .find(|s| s.reading_end - s.reading_start >= 2)
+            .map(|s| s.reading_start + 1)
+            .expect("expected at least one multi-char segment to split");
+        let split = eng.toggle_boundary_at_reading_pos(split_pos);
+        assert!(eng.constraints.pinned.contains(&split_pos));
+        assert!(split.segments.iter().any(|s| s.reading_end == split_pos));
+    }
+
+    #[test]
+    fn test_boundary_toggle_reverts_and_reconverts_constraints() {
+        // Split repro matching screenshot: くぎり | せんそうさ | の -> split at 5 -> くぎり | せん | そうさ | の
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::TorahimeEngineOnly);
+        eng.mitsume
+            .user_lexicon
+            .import_mozc_tsv(
+                "くぎり\t区切り\t名詞\nせん\t線\t名詞\nそうさ\t操作\t名詞\nせんそうさ\t戦争\t名詞\nの\tの\t助詞\nきょう\t今日\t名詞\nと\tと\t助詞\nきょうと\t京都\t地名\n",
+            );
+        eng.append_kana("くぎりせんそうさの");
+        let _initial = eng.convert_live();
+        // Force a known starting state representing `くぎり | せんそうさ | の` (no split at 5)
+        eng.constraints.clear();
+        eng.constraints.pinned.insert(3);
+        eng.constraints.pinned.insert(8);
+        eng.constraints.forbidden.insert(5);
+        let before = eng.convert_live();
+        assert_eq!(before.display_text, "区切り戦争の");
+        let split = eng.toggle_boundary_at_reading_pos(5);
+        assert_eq!(split.display_text, "区切り線操作の");
+        assert!(split.segments.iter().any(|s| s.reading == "せん" && s.surface == "線"));
+        assert!(split.segments.iter().any(|s| s.reading == "そうさ" && s.surface == "操作"));
+
+        // Merge repro: きょう | と -> remove divider at 3 -> 京都
+        eng.clear_composing();
+        eng.append_kana("きょうと");
+        eng.constraints.pinned.insert(3);
+        let split_kt = eng.convert_live();
+        assert_eq!(split_kt.display_text, "今日と");
+        let merged_kt = eng.toggle_boundary_at_reading_pos(3);
+        assert_eq!(merged_kt.display_text, "京都");
     }
 
     #[test]
@@ -3814,12 +3962,9 @@ mod tests {
             frozen_reading_len: 0,
         };
         let split = eng.toggle_boundary_at_reading_pos(3);
-        let sp_pairs: Vec<(&str, &str)> = split
-            .segments
-            .iter()
-            .map(|s| (s.reading.as_str(), s.surface.as_str()))
-            .collect();
-        assert_eq!(sp_pairs, vec![("きょう", "今日"), ("はいい", "はいい")]);
+        assert!(eng.constraints.pinned.contains(&3));
+        assert!(split.segments.iter().any(|s| s.reading_end == 3 && s.surface == "今日"));
+        assert!(split.segments.iter().any(|s| s.reading_start == 3));
     }
 
     #[test]
@@ -4226,6 +4371,33 @@ mod tests {
         assert!(texts.contains(&" "), "missing half-width space in {texts:?}");
         assert!(texts.contains(&"　"), "missing full-width space in {texts:?}");
     }
+
+    #[test]
+    #[ignore = "requires TORAHIME_TEST_GGUF_DIR"]
+    fn test_real_gguf_torahime_engine_boundary_reconvert() {
+        let dir = std::env::var("TORAHIME_TEST_GGUF_DIR")
+            .expect("set TORAHIME_TEST_GGUF_DIR to run real GGUF boundary repro");
+        let model_path = Path::new(&dir).join("torahime_engine_s8_q4_k_m.gguf");
+        assert!(model_path.exists(), "missing model: {}", model_path.display());
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::TorahimeEngineOnly);
+        eng.load_torahime_engine_gguf(&model_path, false, 16, Some(4))
+            .expect("failed to load s8_q4_k_m");
+        eng.append_kana("くぎりせんそうさの");
+        let initial = eng.convert_live();
+        println!("initial: display={:?} segs={:?}", initial.display_text, initial.segmented_text);
+        let split = eng.toggle_boundary_at_reading_pos(5);
+        println!("after split(5): display={:?} segs={:?}", split.display_text, split.segmented_text);
+        assert_eq!(split.display_text, "区切り線操作の");
+        assert!(
+            split.segments.iter().any(|s| s.reading == "せん" && s.surface == "線"),
+            "expected segment (せん, 線), got {:?}",
+            split.segments
+        );
+        assert!(
+            split.segments.iter().any(|s| s.reading == "そうさ" && s.surface == "操作"),
+            "expected segment (そうさ, 操作), got {:?}",
+            split.segments
+        );
+    }
 }
-
-

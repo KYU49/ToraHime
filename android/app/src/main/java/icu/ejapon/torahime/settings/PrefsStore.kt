@@ -159,6 +159,10 @@ class PrefsStore(private val context: Context) {
         get() = prefs.getString(KEY_LAST_SYMBOL_SUB_TAB, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LAST_SYMBOL_SUB_TAB, value).apply()
 
+    var autoMoveCursorInsideBrackets: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CURSOR_INSIDE_BRACKETS, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CURSOR_INSIDE_BRACKETS, value).apply()
+
     fun glideConfigJson(): String =
         """{"auto_space":$glideAutoSpace,"auto_capitalize_first":$glideAutoCapitalize,"backspace_delete_word":$glideBackspaceDeleteWord}"""
 
@@ -220,5 +224,6 @@ class PrefsStore(private val context: Context) {
         private const val KEY_FREQUENT_SYMBOLS_JSON = "frequent_symbols_json"
         private const val KEY_LAST_SYMBOL_TOP_TAB = "last_symbol_top_tab_id"
         private const val KEY_LAST_SYMBOL_SUB_TAB = "last_symbol_sub_tab_id"
+        private const val KEY_AUTO_CURSOR_INSIDE_BRACKETS = "auto_move_cursor_inside_brackets"
     }
 }

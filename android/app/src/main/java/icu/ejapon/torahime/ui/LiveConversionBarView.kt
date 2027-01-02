@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -86,6 +87,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         }
         scrollView = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
+            isFillViewport = true
             addView(textCanvas, FrameLayoutLayoutParams())
         }
         addView(scrollView, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
@@ -101,7 +103,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
                 ContextCompat.getColor(context, R.color.th_key_fn_bg),
                 dp(14).toFloat()
             )
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
             setOnClickListener { onUndoClicked?.invoke() }
         }
         addView(undoBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply {
@@ -129,7 +131,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
                 ContextCompat.getColor(context, R.color.th_key_accent_bg),
                 dp(16).toFloat()
             )
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(10), dp(2), dp(10), dp(2))
             setOnClickListener { onCommitClicked?.invoke() }
         }
         addView(commitBtn, LayoutParams(LayoutParams.WRAP_CONTENT, dp(32)).apply {
@@ -137,7 +139,12 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         })
     }
 
-    fun updateState(state: LiveConversionState, showUndo: Boolean, isEnglish12Key: Boolean = false) {
+    fun updateState(
+        state: LiveConversionState,
+        showUndo: Boolean,
+        isEnglish12Key: Boolean = false,
+        hintMode: EmptyBarHintMode = if (isEnglish12Key) EmptyBarHintMode.TWELVE_KEY_EN else EmptyBarHintMode.JAPANESE
+    ) {
         val en = state.englishSuggestion
         if (!en.isNullOrEmpty()) {
             englishChip.text = en
@@ -149,11 +156,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         clipboardBtn.visibility = if (state.displayText.isEmpty()) VISIBLE else GONE
         commitBtn.visibility = VISIBLE
         commitBtn.alpha = if (state.displayText.isNotEmpty()) 1.0f else 0.45f
-        textCanvas.hintText = if (isEnglish12Key) {
-            "12キー英語 — あa長押しでQWERTY"
-        } else {
-            "上: 読みの区切り(｜) ／ 下: 変換タップ"
-        }
+        textCanvas.hintMode = hintMode
         val shouldScrollRight = state.reading.length > lastReadingLen && state.cursorReadingPos >= state.reading.length
         val cursorMoved = state.cursorReadingPos != lastCursorReadingPos
         lastReadingLen = state.reading.length
@@ -183,6 +186,13 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         } else if (shouldScrollRight) {
             scrollView.post {
                 scrollView.fullScroll(View.FOCUS_RIGHT)
+            }
+        } else if (state.segments.isEmpty()) {
+            scrollView.scrollTo(0, 0)
+            scrollView.post {
+                if (lastReadingLen == 0) {
+                    scrollView.scrollTo(0, 0)
+                }
             }
         }
     }
@@ -221,7 +231,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
 private class ConversionStripCanvas(context: Context) : View(context) {
     var onTapReadingBoundary: ((Int) -> Unit)? = null
     var onTapSegment: ((segIdx: Int, screenX: Int) -> Unit)? = null
-    var hintText: String = "上: 読みの区切り(｜) ／ 下: 変換タップ"
+    var hintMode: EmptyBarHintMode = EmptyBarHintMode.JAPANESE
 
     private data class SegColLayout(
         val colLeft: Float,
@@ -256,6 +266,7 @@ private class ConversionStripCanvas(context: Context) : View(context) {
     private val sp16 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics)
     private val sp11 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f, resources.displayMetrics)
     private val sp105 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, resources.displayMetrics)
+    private val sp85 = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 8.5f, resources.displayMetrics)
 
     private val surfacePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ContextCompat.getColor(context, R.color.th_key_fg)
@@ -514,12 +525,27 @@ private class ConversionStripCanvas(context: Context) : View(context) {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val h = MeasureSpec.getSize(heightMeasureSpec)
+        val wMode = MeasureSpec.getMode(widthMeasureSpec)
+        val wSize = MeasureSpec.getSize(widthMeasureSpec)
         if (sweepMode) {
-            setMeasuredDimension(maxOf((180f * density).toInt(), sweepContentWidth.toInt()), h)
+            val desired = maxOf((180f * density).toInt(), sweepContentWidth.toInt())
+            val finalW = if (wMode == MeasureSpec.EXACTLY) maxOf(wSize, desired) else desired
+            setMeasuredDimension(finalW, h)
             return
         }
-        val minW = if (displayText.isEmpty() && readingText.isEmpty()) (180f * density).toInt() else 0
-        setMeasuredDimension(maxOf(minW, contentEndX.toInt()), h)
+        if (segLayouts.isEmpty()) {
+            // Return 0 on UNSPECIFIED so HorizontalScrollView(isFillViewport = true) re-measures
+            // this canvas to the exact live viewport width (even as `戻す` toggles).
+            val finalW = when (wMode) {
+                MeasureSpec.EXACTLY, MeasureSpec.AT_MOST -> wSize
+                else -> 0
+            }
+            setMeasuredDimension(finalW, h)
+            return
+        }
+        val desired = contentEndX.toInt()
+        val finalW = if (wMode == MeasureSpec.EXACTLY) maxOf(wSize, desired) else desired
+        setMeasuredDimension(finalW, h)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -530,8 +556,59 @@ private class ConversionStripCanvas(context: Context) : View(context) {
             return
         }
         if (segLayouts.isEmpty()) {
-            val fm = hintPaint.fontMetrics
-            canvas.drawText(hintText, padH, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, hintPaint)
+            val availW = (width - padH * 2f).coerceAtLeast(0f)
+            val availH = (h - 4f * density).coerceAtLeast(0f)
+            val gap = 2f * density
+            val prevSize = hintPaint.textSize
+            try {
+                val spec = EmptyBarHintLayout.hintSpec(hintMode)
+                val resolved = EmptyBarHintLayout.resolve(
+                    spec = spec,
+                    availableWidthPx = availW,
+                    availableHeightPx = availH,
+                    baseTextSizePx = sp11,
+                    minTextSizePx = sp85,
+                    lineGapPx = gap,
+                    measureWidthAtSize = { txt, sz ->
+                        hintPaint.textSize = sz
+                        hintPaint.measureText(txt)
+                    },
+                    measureLineHeightAtSize = { sz ->
+                        hintPaint.textSize = sz
+                        val m = hintPaint.fontMetrics
+                        m.descent - m.ascent
+                    }
+                )
+                hintPaint.textSize = resolved.textSizePx
+                val fm = hintPaint.fontMetrics
+                if (resolved.lines.size == 1) {
+                    val line = resolved.lines[0]
+                    val drawText = if (resolved.needsEllipsis) {
+                        TextUtils.ellipsize(line, hintPaint, availW, TextUtils.TruncateAt.END).toString()
+                    } else {
+                        line
+                    }
+                    canvas.drawText(drawText, padH, h * 0.5f - (fm.ascent + fm.descent) * 0.5f, hintPaint)
+                } else if (resolved.lines.size >= 2) {
+                    val lineH = fm.descent - fm.ascent
+                    val totalH = lineH * 2f + gap
+                    val topY = (h - totalH) * 0.5f
+                    val draw0 = if (resolved.needsEllipsis) {
+                        TextUtils.ellipsize(resolved.lines[0], hintPaint, availW, TextUtils.TruncateAt.END).toString()
+                    } else {
+                        resolved.lines[0]
+                    }
+                    val draw1 = if (resolved.needsEllipsis) {
+                        TextUtils.ellipsize(resolved.lines[1], hintPaint, availW, TextUtils.TruncateAt.END).toString()
+                    } else {
+                        resolved.lines[1]
+                    }
+                    canvas.drawText(draw0, padH, topY - fm.ascent, hintPaint)
+                    canvas.drawText(draw1, padH, topY + lineH + gap - fm.ascent, hintPaint)
+                }
+            } finally {
+                hintPaint.textSize = prevSize
+            }
             return
         }
 

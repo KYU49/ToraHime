@@ -973,3 +973,36 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setA
     with_engine(0, |eng| eng.set_addon_dict_files(&refs) as jint)
 }
 
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setAutoCursorInsideBrackets(
+    _env: JNIEnv,
+    _class: JClass,
+    enabled: jboolean,
+) {
+    with_engine((), |eng| {
+        eng.set_auto_cursor_inside_brackets(enabled != JNI_FALSE);
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_prewarmContextForGen(
+    _env: JNIEnv,
+    _class: JClass,
+    gen: jlong,
+) -> jboolean {
+    if LATEST_INPUT_GEN.load(Ordering::Acquire) != gen {
+        return JNI_FALSE;
+    }
+    let ok = with_engine(false, |eng| {
+        REFINE_CANCEL.store(false, Ordering::Release);
+        if LATEST_INPUT_GEN.load(Ordering::Acquire) != gen {
+            REFINE_CANCEL.store(true, Ordering::Release);
+            return false;
+        }
+        eng.prewarm_context_cancellable(Some(&REFINE_CANCEL))
+    });
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+
+

@@ -12,7 +12,9 @@ use half::f16;
 
 use crate::gguf::{dequant_q3k_block, dequant_q4k_block, dequant_q5k_block, dequant_q6k_block, GgmlType};
 use crate::pool::ThreadPool;
-use crate::quant::{quantize_row_q8_0, PackedWeight, Q8Matrix, Q8_BLOCK_SIZE};
+use crate::quant::{
+    quantize_row_q8_0, quantize_row_q8_k, BlockQ8K, PackedWeight, Q8Matrix, Q8_BLOCK_SIZE, QK_K,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SimdCaps {
@@ -67,11 +69,108 @@ pub fn dot_f32(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+#[inline]
+fn is_kquant_supported(ty: GgmlType) -> bool {
+    matches!(ty, GgmlType::Q3K | GgmlType::Q4K | GgmlType::Q5K | GgmlType::Q6K)
+}
+
+#[inline]
+fn dispatch_ggml_q8k_range(
+    ty: GgmlType,
+    data: &[u8],
+    row_bytes: usize,
+    x_q8k: &[BlockQ8K],
+    out: &mut [f32],
+    row_start: usize,
+    row_end: usize,
+    caps: SimdCaps,
+) {
+    match caps {
+        #[cfg(target_arch = "x86_64")]
+        SimdCaps::X86Avx512Vnni | SimdCaps::X86Avx2FmaF16c => unsafe {
+            match ty {
+                GgmlType::Q3K => x86::gemv_q3k_q8k_avx2_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                GgmlType::Q4K => x86::gemv_q4k_q8k_avx2_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                GgmlType::Q5K => x86::gemv_q5k_q8k_avx2_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                GgmlType::Q6K => x86::gemv_q6k_q8k_avx2_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                _ => unreachable!(),
+            }
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdCaps::Aarch64DotProd => unsafe {
+            match ty {
+                GgmlType::Q3K => aarch64::gemv_q3k_q8k_dotprod_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                GgmlType::Q4K => aarch64::gemv_q4k_q8k_dotprod_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                GgmlType::Q5K => aarch64::gemv_q5k_q8k_dotprod_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                GgmlType::Q6K => aarch64::gemv_q6k_q8k_dotprod_range(data, row_bytes, x_q8k, out, row_start, row_end),
+                _ => unreachable!(),
+            }
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdCaps::Aarch64Neon => unsafe {
+            aarch64::gemv_ggml_q8k_neon_range(ty, data, row_bytes, x_q8k, out, row_start, row_end);
+        },
+        _ => scalar::gemv_ggml_q8k_range(ty, data, row_bytes, x_q8k, out, row_start, row_end),
+    }
+}
+
+#[inline]
+fn dispatch_ggml_q8k_batch4(
+    ty: GgmlType,
+    data: &[u8],
+    row_bytes: usize,
+    xs_q8k: &[&[BlockQ8K]],
+    outs: &mut [&mut [f32]],
+    row_start: usize,
+    row_end: usize,
+    caps: SimdCaps,
+) {
+    match caps {
+        #[cfg(target_arch = "x86_64")]
+        SimdCaps::X86Avx512Vnni | SimdCaps::X86Avx2FmaF16c => unsafe {
+            match ty {
+                GgmlType::Q3K => x86::gemm_q3k_q8k_avx2_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                GgmlType::Q4K => x86::gemm_q4k_q8k_avx2_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                GgmlType::Q5K => x86::gemm_q5k_q8k_avx2_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                GgmlType::Q6K => x86::gemm_q6k_q8k_avx2_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                _ => unreachable!(),
+            }
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdCaps::Aarch64DotProd => unsafe {
+            match ty {
+                GgmlType::Q3K => aarch64::gemm_q3k_q8k_dotprod_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                GgmlType::Q4K => aarch64::gemm_q4k_q8k_dotprod_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                GgmlType::Q5K => aarch64::gemm_q5k_q8k_dotprod_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                GgmlType::Q6K => aarch64::gemm_q6k_q8k_dotprod_batch4(data, row_bytes, xs_q8k, outs, row_start, row_end),
+                _ => unreachable!(),
+            }
+        },
+        #[cfg(target_arch = "aarch64")]
+        SimdCaps::Aarch64Neon => unsafe {
+            aarch64::gemm_ggml_q8k_neon_batch4(ty, data, row_bytes, xs_q8k, outs, row_start, row_end);
+        },
+        _ => scalar::gemm_ggml_q8k_batch4(ty, data, row_bytes, xs_q8k, outs, row_start, row_end),
+    }
+}
+
 /// Dispatches `out = W * x` for a single row range `[row_start, row_end)` writing into `out[0..len]`.
 pub fn gemv_range(
     w: &PackedWeight,
     x: &[f32],
     x_q8: Option<(&[f32], &[i8])>,
+    out: &mut [f32],
+    row_start: usize,
+    row_end: usize,
+) {
+    gemv_range_with_q8k(w, x, x_q8, None, out, row_start, row_end);
+}
+
+pub fn gemv_range_with_q8k(
+    w: &PackedWeight,
+    x: &[f32],
+    x_q8: Option<(&[f32], &[i8])>,
+    x_q8k: Option<&[BlockQ8K]>,
     out: &mut [f32],
     row_start: usize,
     row_end: usize,
@@ -117,6 +216,17 @@ pub fn gemv_range(
             data,
             ..
         } => {
+            if is_kquant_supported(*ggml_type) && (*cols % QK_K == 0) {
+                if let Some(q8k) = x_q8k {
+                    dispatch_ggml_q8k_range(*ggml_type, data, *row_bytes, q8k, out, row_start, row_end, caps);
+                } else {
+                    let nb = *cols / QK_K;
+                    let mut tmp = vec![BlockQ8K::default(); nb];
+                    quantize_row_q8_k(x, &mut tmp);
+                    dispatch_ggml_q8k_range(*ggml_type, data, *row_bytes, &tmp, out, row_start, row_end, caps);
+                }
+                return;
+            }
             let mut row_buf = vec![0.0f32; *cols];
             for r in row_start..row_end {
                 let src = &data[r * *row_bytes..(r + 1) * *row_bytes];
@@ -196,18 +306,24 @@ pub fn gemv(w: &PackedWeight, x: &[f32], out: &mut [f32], pool: Option<&ThreadPo
     debug_assert_eq!(out.len(), rows);
     debug_assert_eq!(x.len(), w.cols());
 
-    let mut xs_buf;
-    let mut xq_buf;
-    let q8_pair = if let PackedWeight::Q8(m) = w {
-        xs_buf = vec![0.0f32; m.blocks_per_row];
-        xq_buf = vec![0i8; m.blocks_per_row * Q8_BLOCK_SIZE];
-        quantize_row_q8_0(x, &mut xs_buf, &mut xq_buf);
-        Some((xs_buf.as_slice(), xq_buf.as_slice()))
-    } else {
-        None
-    };
-
-    gemv_with_q8(w, x, q8_pair, out, pool);
+    match w {
+        PackedWeight::Q8(m) => {
+            let mut xs_buf = vec![0.0f32; m.blocks_per_row];
+            let mut xq_buf = vec![0i8; m.blocks_per_row * Q8_BLOCK_SIZE];
+            quantize_row_q8_0(x, &mut xs_buf, &mut xq_buf);
+            gemv_with_q8(w, x, Some((xs_buf.as_slice(), xq_buf.as_slice())), out, pool);
+        }
+        PackedWeight::GgmlRaw { cols, ggml_type, .. }
+            if is_kquant_supported(*ggml_type) && (*cols % QK_K == 0) =>
+        {
+            let mut q8k = vec![BlockQ8K::default(); *cols / QK_K];
+            quantize_row_q8_k(x, &mut q8k);
+            gemv_with_q8k(w, x, &q8k, out, pool);
+        }
+        _ => {
+            gemv_with_q8(w, x, None, out, pool);
+        }
+    }
 }
 
 /// Parallel `out = W * x` reusing a pre-quantized input vector across projections sharing `x`
@@ -234,6 +350,31 @@ pub fn gemv_with_q8(
         }
     }
     gemv_range(w, x, x_q8, out, 0, rows);
+}
+
+/// Parallel `out = W * x` reusing a pre-quantized `Q8_K` activation superblock buffer.
+pub fn gemv_with_q8k(
+    w: &PackedWeight,
+    x: &[f32],
+    x_q8k: &[BlockQ8K],
+    out: &mut [f32],
+    pool: Option<&ThreadPool>,
+) {
+    let rows = w.rows();
+    let work = rows * w.cols();
+    let min_rows = 256;
+    if let Some(p) = pool {
+        if p.num_threads() > 1 && rows >= min_rows && work >= 128 * 1024 {
+            let out_ptr = out.as_mut_ptr() as usize;
+            p.parallel_for(rows, min_rows, |rs, re| {
+                // SAFETY: disjoint `[rs..re)` row slices partition `out`.
+                let slice = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut f32).add(rs), re - rs) };
+                gemv_range_with_q8k(w, x, None, Some(x_q8k), slice, rs, re);
+            });
+            return;
+        }
+    }
+    gemv_range_with_q8k(w, x, None, Some(x_q8k), out, 0, rows);
 }
 
 /// Batched matrix multiply `outs[t] = W * xs[t]` reusing weight loads in groups of 4 tokens.
@@ -351,6 +492,42 @@ pub fn gemm_batch(
                     run_chunk(0, rows);
                 }
             }
+            (
+                PackedWeight::GgmlRaw {
+                    cols,
+                    ggml_type,
+                    row_bytes,
+                    data,
+                    ..
+                },
+                _,
+            ) if is_kquant_supported(*ggml_type) && (*cols % QK_K == 0) => {
+                let nb = *cols / QK_K;
+                let mut xs_q8k: Vec<Vec<BlockQ8K>> = vec![vec![BlockQ8K::default(); nb]; take];
+                for t in 0..take {
+                    quantize_row_q8_k(x_grp[t], &mut xs_q8k[t]);
+                }
+                let q8k_refs: Vec<&[BlockQ8K]> = xs_q8k.iter().map(|v| v.as_slice()).collect();
+                let mut out_ptrs = [0usize; 4];
+                for t in 0..take {
+                    out_ptrs[t] = outs[base + t].as_mut_ptr() as usize;
+                }
+                let run_chunk = |rs: usize, re: usize| unsafe {
+                    let mut refs: Vec<&mut [f32]> = (0..take)
+                        .map(|t| std::slice::from_raw_parts_mut((out_ptrs[t] as *mut f32).add(rs), re - rs))
+                        .collect();
+                    dispatch_ggml_q8k_batch4(*ggml_type, data, *row_bytes, &q8k_refs, &mut refs, rs, re, caps);
+                };
+                if let Some(p) = pool {
+                    if p.num_threads() > 1 && rows >= 256 && rows * *cols >= 64 * 1024 {
+                        p.parallel_for(rows, 256, run_chunk);
+                    } else {
+                        run_chunk(0, rows);
+                    }
+                } else {
+                    run_chunk(0, rows);
+                }
+            }
             _ => {
                 for t in 0..take {
                     gemv(w, x_grp[t], outs[base + t], pool);
@@ -371,4 +548,34 @@ pub fn rmsnorm(x: &[f32], w: &[f32], eps: f32, out: &mut [f32]) {
     }
 }
 
-pub use scalar::{gelu_erf, groupnorm, layernorm, logsumexp, relu_sq_inplace, rope_neox_inplace, silu, silu_mul_inplace, softmax_inplace};
+pub fn layernorm(x: &[f32], w: &[f32], b: Option<&[f32]>, eps: f32, out: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { aarch64::layernorm_neon(x, w, b, eps, out) };
+        return;
+    }
+    #[allow(unreachable_code)]
+    scalar::layernorm(x, w, b, eps, out);
+}
+
+pub fn groupnorm(x: &[f32], groups: usize, w: &[f32], b: &[f32], eps: f32, out: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { aarch64::groupnorm_neon(x, groups, w, b, eps, out) };
+        return;
+    }
+    #[allow(unreachable_code)]
+    scalar::groupnorm(x, groups, w, b, eps, out);
+}
+
+pub fn relu_sq_inplace(x: &mut [f32]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { aarch64::relu_sq_inplace_neon(x) };
+        return;
+    }
+    #[allow(unreachable_code)]
+    scalar::relu_sq_inplace(x);
+}
+
+pub use scalar::{gelu_erf, logsumexp, rope_neox_inplace, silu, silu_mul_inplace, softmax_inplace};

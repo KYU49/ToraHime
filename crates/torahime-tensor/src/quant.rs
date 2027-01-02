@@ -111,9 +111,101 @@ impl Q8Matrix {
     }
 }
 
+/// Block size for K-quant superblocks (`Q3_K`, `Q4_K`, `Q5_K`, `Q6_K`, `Q8_K`).
+pub const QK_K: usize = 256;
+
+/// Symmetric 256-element INT8 activation superblock matching GGML `block_q8_K`.
+/// `qs` is strictly clamped to `[-127, 127]` so x86 `_mm256_maddubs_epi16` never overflows.
+#[derive(Clone, Copy)]
+#[repr(C, align(32))]
+pub struct BlockQ8K {
+    pub d: f32,
+    pub qs: [i8; QK_K],
+    pub bsums: [i16; QK_K / 16],
+}
+
+impl Default for BlockQ8K {
+    fn default() -> Self {
+        Self {
+            d: 0.0,
+            qs: [0i8; QK_K],
+            bsums: [0i16; QK_K / 16],
+        }
+    }
+}
+
+/// Dynamic per-superblock `Q8_K` activation quantization (`f32` vector -> `BlockQ8K` slice).
+#[inline]
+pub fn quantize_row_q8_k(src: &[f32], dst: &mut [BlockQ8K]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            crate::simd::aarch64::quantize_row_q8_k_neon(src, dst);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    quantize_row_q8_k_scalar(src, dst);
+}
+
+#[inline]
+pub fn quantize_row_q8_k_scalar(src: &[f32], dst: &mut [BlockQ8K]) {
+    let cols = src.len();
+    for (b, blk) in dst.iter_mut().enumerate() {
+        let start = b * QK_K;
+        let end = (start + QK_K).min(cols);
+        let len = end.saturating_sub(start);
+        if len == 0 {
+            *blk = BlockQ8K::default();
+            continue;
+        }
+        let mut amax = 0.0f32;
+        for &v in &src[start..end] {
+            let av = v.abs();
+            if av > amax {
+                amax = av;
+            }
+        }
+        if amax == 0.0 {
+            *blk = BlockQ8K::default();
+            continue;
+        }
+        let d = amax / 127.0f32;
+        let id = 127.0f32 / amax;
+        blk.d = d;
+        for i in 0..len {
+            blk.qs[i] = (src[start + i] * id).round().clamp(-127.0, 127.0) as i8;
+        }
+        for i in len..QK_K {
+            blk.qs[i] = 0;
+        }
+        for k in 0..(QK_K / 16) {
+            let mut sum = 0i16;
+            let base = k * 16;
+            for i in 0..16 {
+                sum += blk.qs[base + i] as i16;
+            }
+            blk.bsums[k] = sum;
+        }
+    }
+}
+
 /// Dynamic per-block activation quantization (`f32` vector -> `scales`, `qs`).
 #[inline]
 pub fn quantize_row_q8_0(src: &[f32], scales: &mut [f32], qs: &mut [i8]) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            crate::simd::aarch64::quantize_row_q8_0_neon(src, scales, qs);
+        }
+        return;
+    }
+    #[allow(unreachable_code)]
+    quantize_row_q8_0_scalar(src, scales, qs);
+}
+
+#[inline]
+pub fn quantize_row_q8_0_scalar(src: &[f32], scales: &mut [f32], qs: &mut [i8]) {
     let cols = src.len();
     let n_blocks = scales.len();
     for b in 0..n_blocks {

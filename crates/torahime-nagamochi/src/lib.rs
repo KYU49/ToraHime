@@ -47,8 +47,16 @@ pub struct NagamochiEngine {
     pub reference_text: Option<String>,
     scratch: Rwkv7Scratch,
     prompt_state: Rwkv7State,
-    // Prompt prefix cache state
+    // Prompt prefix cache state (3-tier: ctx_cache -> before_out_cache -> full cached prompt)
+    out_marker_ids: Vec<u32>,
     cache_gen: u64,
+    ctx_cache_base_gen: u64,
+    ctx_cache_ids: Vec<u32>,
+    ctx_cache_state: Rwkv7State,
+    before_out_base_gen: u64,
+    before_out_rag_key: Option<String>,
+    before_out_ids: Vec<u32>,
+    before_out_state: Rwkv7State,
     cached_base_gen: u64,
     cached_rag_key: Option<String>,
     cached_prompt_ids: Vec<u32>,
@@ -73,8 +81,11 @@ impl NagamochiEngine {
         );
         let scratch = model.new_scratch();
         let prompt_state = model.new_state();
+        let ctx_cache_state = model.new_state();
+        let before_out_state = model.new_state();
         let cached_prompt_state = model.new_state();
         let cached_first_logits = vec![0.0f32; model.cfg.vocab_size];
+        let out_marker_ids = tokenizer.encode("\u{EE01}");
         let pool = match n_threads {
             Some(t) => ThreadPool::new(t),
             None => ThreadPool::default_for_platform(),
@@ -86,7 +97,15 @@ impl NagamochiEngine {
             reference_text: None,
             scratch,
             prompt_state,
+            out_marker_ids,
             cache_gen: 1,
+            ctx_cache_base_gen: 0,
+            ctx_cache_ids: Vec::new(),
+            ctx_cache_state,
+            before_out_base_gen: 0,
+            before_out_rag_key: None,
+            before_out_ids: Vec::new(),
+            before_out_state,
             cached_base_gen: 0,
             cached_rag_key: None,
             cached_prompt_ids: Vec::new(),
@@ -117,8 +136,61 @@ impl NagamochiEngine {
 
     fn invalidate_prompt_cache(&mut self) {
         self.cache_gen = self.cache_gen.wrapping_add(1);
+        self.ctx_cache_ids.clear();
+        self.before_out_ids.clear();
+        self.before_out_rag_key = None;
         self.cached_prompt_ids.clear();
         self.cached_rag_key = None;
+    }
+
+    /// Pre-warms the reusable context prefix state (`[\uEE04 ref][\uEE02 left][\uEE07 right]\uEE00`)
+    /// during idle moments so the first keystroke skips context prefill completely.
+    pub fn prewarm_context_cancellable(
+        &mut self,
+        left_context: &str,
+        right_context: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
+        if left_context.is_empty() && right_context.is_empty() && self.reference_text.is_none() {
+            return true;
+        }
+        let ctx_ids = self.tokenizer.build_context_prefix_with_injections(
+            &[],
+            self.reference_text.as_deref(),
+            left_context,
+            right_context,
+        );
+        if ctx_ids.is_empty() {
+            return true;
+        }
+        if self.ctx_cache_base_gen == self.cache_gen && self.ctx_cache_ids == ctx_ids {
+            return true;
+        }
+        let start = if self.ctx_cache_base_gen == self.cache_gen
+            && !self.ctx_cache_ids.is_empty()
+            && ctx_ids.len() > self.ctx_cache_ids.len()
+            && ctx_ids.starts_with(&self.ctx_cache_ids)
+        {
+            self.prompt_state.copy_from(&self.ctx_cache_state);
+            self.ctx_cache_ids.len()
+        } else {
+            self.prompt_state.copy_from(&self.history.main_state);
+            0
+        };
+        let ok = self.model.prefill_tokens_cancellable(
+            &ctx_ids[start..],
+            &mut self.prompt_state,
+            &mut self.scratch,
+            false,
+            Some(&self.pool),
+            cancel,
+        );
+        if ok {
+            self.ctx_cache_base_gen = self.cache_gen;
+            self.ctx_cache_ids = ctx_ids;
+            self.ctx_cache_state.copy_from(&self.prompt_state);
+        }
+        ok
     }
 
     /// Updates persistent history with a committed sentence or explicit correction.
@@ -163,9 +235,9 @@ impl NagamochiEngine {
     }
 
     /// Prepares `self.prompt_state` and `self.cached_first_logits` for the given prompt and optional
-    /// on-demand dictionary prefix injections, reusing the cached prefix state whenever the new
-    /// prompt extends the previously cached prompt!
-    /// Returns `None` if cancelled before completion (leaving cache untouched).
+    /// on-demand dictionary prefix injections, reusing the longest cached prefix state
+    /// (`before_out_cache` right before trailing `\uEE01`, or `ctx_cache` ending at `\uEE00`)!
+    /// Returns `None` if cancelled before completion (leaving caches untouched).
     fn prepare_prompt_cancellable_with_injections(
         &mut self,
         katakana_reading: &str,
@@ -196,28 +268,106 @@ impl NagamochiEngine {
             return Some(used_rag);
         }
 
-        let completed = if same_base
-            && !self.cached_prompt_ids.is_empty()
-            && prompt_ids.len() > self.cached_prompt_ids.len()
-            && prompt_ids.starts_with(&self.cached_prompt_ids)
+        // Choose longest strictly matching prefix across `before_out_cache` and `ctx_cache`.
+        let before_out_match = if self.before_out_base_gen == self.cache_gen
+            && self.before_out_rag_key == rag_key
+            && !self.before_out_ids.is_empty()
+            && prompt_ids.len() >= self.before_out_ids.len()
+            && prompt_ids.starts_with(&self.before_out_ids)
         {
-            // Fast path: live typing appended tokens to the prompt! Reuse cached RWKV-7 state directly.
-            let start = self.cached_prompt_ids.len();
-            self.prompt_state.copy_from(&self.cached_prompt_state);
-            self.model.prefill_tokens_cancellable(
-                &prompt_ids[start..],
-                &mut self.prompt_state,
-                &mut self.scratch,
-                true,
-                Some(&self.pool),
-                cancel,
-            )
+            self.before_out_ids.len()
+        } else {
+            0
+        };
+        let ctx_match = if self.ctx_cache_base_gen == self.cache_gen
+            && rag_key.is_none()
+            && !self.ctx_cache_ids.is_empty()
+            && prompt_ids.len() >= self.ctx_cache_ids.len()
+            && prompt_ids.starts_with(&self.ctx_cache_ids)
+        {
+            self.ctx_cache_ids.len()
+        } else {
+            0
+        };
+
+        let mut start = if before_out_match > 0 && before_out_match >= ctx_match {
+            self.prompt_state.copy_from(&self.before_out_state);
+            before_out_match
+        } else if ctx_match > 0 {
+            self.prompt_state.copy_from(&self.ctx_cache_state);
+            ctx_match
         } else {
             if !used_rag {
                 self.prompt_state.copy_from(&self.history.main_state);
             }
+            0
+        };
+
+        let marker_len = self.out_marker_ids.len();
+        let completed = if marker_len > 0
+            && prompt_ids.len() > marker_len
+            && prompt_ids.ends_with(&self.out_marker_ids)
+        {
+            let before_out_len = prompt_ids.len() - marker_len;
+            let ctx_prefix_ids = self.tokenizer.build_context_prefix_with_injections(
+                dict_pairs,
+                self.reference_text.as_deref(),
+                left_context,
+                right_context,
+            );
+            let mut ok = true;
+            if rag_key.is_none()
+                && prompt_ids.starts_with(&ctx_prefix_ids)
+                && ctx_prefix_ids.len() > start
+                && ctx_prefix_ids.len() <= before_out_len
+            {
+                ok = self.model.prefill_tokens_cancellable(
+                    &prompt_ids[start..ctx_prefix_ids.len()],
+                    &mut self.prompt_state,
+                    &mut self.scratch,
+                    false,
+                    Some(&self.pool),
+                    cancel,
+                );
+                if ok {
+                    start = ctx_prefix_ids.len();
+                    self.ctx_cache_base_gen = self.cache_gen;
+                    self.ctx_cache_ids = ctx_prefix_ids;
+                    self.ctx_cache_state.copy_from(&self.prompt_state);
+                }
+            }
+            if ok && before_out_len > start {
+                ok = self.model.prefill_tokens_cancellable(
+                    &prompt_ids[start..before_out_len],
+                    &mut self.prompt_state,
+                    &mut self.scratch,
+                    false,
+                    Some(&self.pool),
+                    cancel,
+                );
+                if ok {
+                    start = before_out_len;
+                    self.before_out_base_gen = self.cache_gen;
+                    self.before_out_rag_key = rag_key.clone();
+                    self.before_out_ids.clear();
+                    self.before_out_ids.extend_from_slice(&prompt_ids[..before_out_len]);
+                    self.before_out_state.copy_from(&self.prompt_state);
+                }
+            }
+            if ok {
+                ok = self.model.prefill_tokens_cancellable(
+                    &prompt_ids[start..],
+                    &mut self.prompt_state,
+                    &mut self.scratch,
+                    true,
+                    Some(&self.pool),
+                    cancel,
+                );
+            }
+            ok
+        } else {
             self.model.prefill_tokens_cancellable(
-                &prompt_ids,
+                &prompt_ids[start..],
                 &mut self.prompt_state,
                 &mut self.scratch,
                 true,
@@ -619,5 +769,175 @@ mod tests {
         let ids = tok.build_prompt_with_injections(&pairs, None, "きのう", "", "ピカチュウト");
         let dec = tok.decode(&ids);
         assert!(dec.starts_with("\u{EE00}ピカチュウ\u{EE01}ピカチュウ\u{EE02}きのう\u{EE00}ピカチュウト\u{EE01}"));
+    }
+
+    #[test]
+    fn test_fast_bpe_matches_slow_reference() {
+        // Build a synthetic GPT-2 tokenizer with overlapping multi-step merges.
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("torahime_bpe_test_{}.json", std::process::id()));
+        let mut base_tok = NagamochiTokenizer::byte_fallback_for_tests();
+        // Construct minimal tokenizer.json covering all 256 byte symbols + merged tokens.
+        let mut vocab = serde_json::Map::new();
+        for (i, s) in ["[UNK]", "[PAD]", "<s>", "</s>"].iter().enumerate() {
+            vocab.insert((*s).to_string(), serde_json::json!(i));
+        }
+        let mut id = 4usize;
+        let mut byte_syms = Vec::with_capacity(256);
+        for b in 0u8..=255u8 {
+            let s = base_tok.decode(&[4 + b as u32]);
+            let _ = s;
+        }
+        // Reuse exact byte map via encoding each byte individually.
+        let mut bs: Vec<u8> = Vec::with_capacity(256);
+        for b in b'!'..=b'~' {
+            bs.push(b);
+        }
+        for b in 0xA1u8..=0xACu8 {
+            bs.push(b);
+        }
+        for b in 0xAEu8..=0xFFu8 {
+            bs.push(b);
+        }
+        let mut cs: Vec<u32> = bs.iter().map(|&b| b as u32).collect();
+        let mut n = 0u32;
+        for b in 0u8..=255u8 {
+            if !bs.contains(&b) {
+                bs.push(b);
+                cs.push(256 + n);
+                n += 1;
+            }
+        }
+        let mut b2c = ['\0'; 256];
+        for (&b, &c) in bs.iter().zip(cs.iter()) {
+            b2c[b as usize] = char::from_u32(c).unwrap();
+        }
+        for b in 0..256 {
+            let ch = b2c[b].to_string();
+            byte_syms.push(ch.clone());
+            vocab.insert(ch, serde_json::json!(id));
+            id += 1;
+        }
+        let a = byte_syms[b'a' as usize].clone();
+        let b_s = byte_syms[b'b' as usize].clone();
+        let c_s = byte_syms[b'c' as usize].clone();
+        let ab = format!("{a}{b_s}");
+        let abc = format!("{ab}{c_s}");
+        let aa = format!("{a}{a}");
+        let aab = format!("{aa}{b_s}");
+        for m in [&ab, &abc, &aa, &aab] {
+            vocab.insert(m.clone(), serde_json::json!(id));
+            id += 1;
+        }
+        let json = serde_json::json!({
+            "model": {
+                "vocab": vocab,
+                "merges": [
+                    format!("{a} {b_s}"),
+                    format!("{ab} {c_s}"),
+                    format!("{a} {a}"),
+                    format!("{aa} {b_s}")
+                ]
+            }
+        });
+        std::fs::write(&dir, json.to_string()).unwrap();
+        base_tok = NagamochiTokenizer::from_tokenizer_json(&dir).unwrap();
+        let _ = std::fs::remove_file(&dir);
+
+        for sample in ["ababcabaaabbbcc", "hello abc aab!", "日本語abc\u{EE00}テスト\u{EE01}", "aaaaab"] {
+            assert_eq!(
+                base_tok.encode(sample),
+                base_tok.encode_reference_slow(sample),
+                "fast BPE mismatch on {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires real cached GGUF models in scratch directory"]
+    fn test_real_gguf_parity_and_speedup() {
+        let base = std::env::var("TORAHIME_TEST_GGUF_DIR")
+            .expect("set TORAHIME_TEST_GGUF_DIR to run real GGUF parity test");
+        let models = [
+            ("s8_q4_k_m", format!("{base}/torahime_engine_s8_q4_k_m.gguf")),
+            ("t12_q3_k_m_imatrix", format!("{base}/torahime_engine_t12_q3_k_m_imatrix.gguf")),
+        ];
+        let samples = [
+            ("キョウハテンキガイイ", ""),
+            ("クギリセンソウサノ", ""),
+            ("ニッポンゴノニュウリョク", ""),
+            ("カッコウ", ""),
+        ];
+        let long_left = "昨日の夜から雨が降っていましたが、今日の朝にはすっかり晴れて気持ちがいいです。";
+
+        for (name, path_s) in models {
+            let path = Path::new(&path_s);
+            assert!(path.exists(), "missing GGUF: {path_s}");
+            let mut eng_q8 = NagamochiEngine::load_gguf(path, true, 16, Some(4)).unwrap();
+            let mut eng_raw = NagamochiEngine::load_gguf(path, false, 16, Some(4)).unwrap();
+            let mb_q8 = eng_q8.model.weight_byte_size() as f64 / (1024.0 * 1024.0);
+            let mb_raw = eng_raw.model.weight_byte_size() as f64 / (1024.0 * 1024.0);
+            println!("[{name}] weights RAM: repack_q8=true {mb_q8:.2} MB vs repack_q8=false {mb_raw:.2} MB (saved {:.1}%)", (1.0 - mb_raw / mb_q8) * 100.0);
+
+            // 1. Fast integer BPE == slow reference BPE bit-for-bit.
+            for s in [
+                "\u{EE02}昨日は雨が降っていた。\u{EE00}キョウハテンキガイイ\u{EE01}",
+                "\u{EE00}クギリセン\u{EE01}区切り線\u{EE04}テスト参照文\u{EE07}右文脈\u{EE00}ニッポンゴノニュウリョク\u{EE01}",
+                "Hello, World! 123 (test) 「日本語」",
+            ] {
+                assert_eq!(
+                    eng_raw.tokenizer.encode(s),
+                    eng_raw.tokenizer.encode_reference_slow(s),
+                    "[{name}] BPE mismatch on {s:?}"
+                );
+            }
+            println!("[{name}] BPE parity: EXACT");
+
+            // 2. repack_q8=false vs repack_q8=true conversion outputs.
+            for (kata, ctx) in samples {
+                let g_q8 = eng_q8.generate(kata, ctx, "", kata.chars().count() * 3 + 8, 10_000);
+                let g_raw = eng_raw.generate(kata, ctx, "", kata.chars().count() * 3 + 8, 10_000);
+                println!("[{name}] {kata} => q8={:?} ({:.1} ms) | raw_q8k={:?} ({:.1} ms)", g_q8.text, g_q8.latency_us as f64 / 1000.0, g_raw.text, g_raw.latency_us as f64 / 1000.0);
+            }
+
+            // 3. Chunk-4 batched prefill vs single-token unbatched prefill parity.
+            let prompt_ids = eng_raw.tokenizer.build_prompt(None, long_left, "", "キョウハテンキガイイ");
+            let mut st_batch = eng_raw.model.new_state();
+            let mut sc_batch = eng_raw.model.new_scratch();
+            eng_raw.model.prefill_tokens_with_scratch(&prompt_ids, &mut st_batch, &mut sc_batch, true, Some(&eng_raw.pool));
+
+            let mut st_single = eng_raw.model.new_state();
+            let mut sc_single = eng_raw.model.new_scratch();
+            eng_raw.model.prefill_tokens_single_step_reference(&prompt_ids, &mut st_single, &mut sc_single, true, Some(&eng_raw.pool));
+
+            let mut max_diff = 0.0f32;
+            let (mut top_b, mut val_b) = (0usize, f32::NEG_INFINITY);
+            let (mut top_s, mut val_s) = (0usize, f32::NEG_INFINITY);
+            for i in 0..sc_batch.logits.len() {
+                let d = (sc_batch.logits[i] - sc_single.logits[i]).abs();
+                if d > max_diff { max_diff = d; }
+                if sc_batch.logits[i] > val_b { val_b = sc_batch.logits[i]; top_b = i; }
+                if sc_single.logits[i] > val_s { val_s = sc_single.logits[i]; top_s = i; }
+            }
+            println!("[{name}] chunk-4 vs single prefill ({} toks): max_logit_diff={max_diff:.6}, top1=({top_b}, {top_s})", prompt_ids.len());
+            assert_eq!(top_b, top_s, "[{name}] top1 mismatch batch={top_b} single={top_s}");
+            assert!(max_diff < 5e-3, "[{name}] batch prefill diff too large: {max_diff}");
+
+            // 4. 2-stage prefix cache parity & incremental keystroke latency.
+            eng_raw.invalidate_prompt_cache();
+            let pw_start = Instant::now();
+            assert!(eng_raw.prewarm_context_cancellable(long_left, "", None));
+            let pw_ms = pw_start.elapsed().as_secs_f64() * 1000.0;
+            println!("[{name}] idle prewarm ({} ctx chars): {pw_ms:.2} ms", long_left.chars().count());
+
+            let steps = ["キョウハ", "キョウハテ", "キョウハテン", "キョウハテンキ"];
+            for k in steps {
+                let g_cached = eng_raw.generate(k, long_left, "", 24, 10_000);
+                let mut eng_cold = NagamochiEngine::load_gguf(path, false, 16, Some(4)).unwrap();
+                let g_cold = eng_cold.generate(k, long_left, "", 24, 10_000);
+                assert_eq!(g_cached.text, g_cold.text, "[{name}] cache vs cold mismatch on {k}");
+                println!("[{name}] incr {k}: {:?} cached={:.2} ms vs cold={:.2} ms", g_cached.text, g_cached.latency_us as f64 / 1000.0, g_cold.latency_us as f64 / 1000.0);
+            }
+        }
     }
 }
