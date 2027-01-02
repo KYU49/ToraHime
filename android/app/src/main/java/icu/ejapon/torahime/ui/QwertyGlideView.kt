@@ -13,7 +13,6 @@ import android.view.View
 import androidx.core.content.ContextCompat
 import icu.ejapon.torahime.R
 import icu.ejapon.torahime.model.KeyAction
-import icu.ejapon.torahime.model.KeyRect
 import icu.ejapon.torahime.model.KeyRole
 import icu.ejapon.torahime.model.KeySpec
 import icu.ejapon.torahime.model.KeyboardLayoutSpec
@@ -24,7 +23,7 @@ import kotlin.math.min
 
 /**
  * Gboard-styled seamless Japanese/English QWERTY keyboard with 120Hz Glide (swipe) trail rendering,
- * Japanese keyboard symbol sub-labels on keycaps, and built-in JIS symbol layout pages (1/2 & 2/2).
+ * Japanese keyboard symbol sub-labels on keycaps, and PC JIS 109A symbol layout on `?123`.
  *
  * Key invariants:
  * - Bottom-left `あa` sits at locked rect `(0.00..0.20, 0.75..1.00)` with identical geometry/icon to 12-key.
@@ -42,7 +41,8 @@ class QwertyGlideView(context: Context) : View(context) {
     var isEnglishInputMode: Boolean = false
 
     private var layoutSpec: KeyboardLayoutSpec? = null
-    private var symbolPage: Int = 0 // 0 = QWERTY, 1 = JIS page 1, 2 = JIS page 2
+    private var symbolPage: Int = 0 // 0 = QWERTY, 1 = JIS 109A symbol screen
+    private var symShiftActive: Boolean = false
     private var shiftActive = false
     private var activeKey: KeySpec? = null
     private var longPressFired = false
@@ -132,185 +132,21 @@ class QwertyGlideView(context: Context) : View(context) {
     }
     private val trailPath = Path()
 
-    private val symbolPage1Keys: List<KeySpec> by lazy { buildSymbolPageKeys(page = 1) }
-    private val symbolPage2Keys: List<KeySpec> by lazy { buildSymbolPageKeys(page = 2) }
-
     fun setLayout(spec: KeyboardLayoutSpec) {
         layoutSpec = spec
         invalidate()
     }
 
     fun resetSymbolPage() {
-        if (symbolPage != 0) {
+        if (symbolPage != 0 || symShiftActive) {
             symbolPage = 0
+            symShiftActive = false
             invalidate()
         }
     }
 
-    private fun activeKeys(spec: KeyboardLayoutSpec): List<KeySpec> = when (symbolPage) {
-        1 -> symbolPage1Keys
-        2 -> symbolPage2Keys
-        else -> spec.keys
-    }
-
-    private fun buildSymbolPageKeys(page: Int): List<KeySpec> {
-        val keys = ArrayList<KeySpec>(34)
-        val rh = 0.25f
-        val row0 = if (page == 1) {
-            listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
-        } else {
-            listOf("~", "^", "¥", "[", "]", "{", "}", "<", ">", "|")
-        }
-        for ((i, sym) in row0.withIndex()) {
-            keys.add(
-                KeySpec(
-                    id = "sym_p${page}_r0_$i",
-                    label = sym,
-                    subLabel = null,
-                    rect = KeyRect(i * 0.10f, 0f, 0.10f, rh),
-                    role = KeyRole.CHARACTER,
-                    tap = KeyAction("symbol_text", sym),
-                    longPress = null,
-                    flick = null
-                )
-            )
-        }
-        val row1 = if (page == 1) {
-            listOf("!", "\"", "#", "$", "%", "&", "'", "(", ")", "-")
-        } else {
-            listOf("ー", "〜", "…", "_", "+", "=", "*", "/", "\\", "`")
-        }
-        for ((i, sym) in row1.withIndex()) {
-            keys.add(
-                KeySpec(
-                    id = "sym_p${page}_r1_$i",
-                    label = sym,
-                    subLabel = null,
-                    rect = KeyRect(i * 0.10f, rh, 0.10f, rh),
-                    role = KeyRole.CHARACTER,
-                    tap = KeyAction("symbol_text", sym),
-                    longPress = null,
-                    flick = null
-                )
-            )
-        }
-        keys.add(
-            KeySpec(
-                id = "sym_page_toggle",
-                label = if (page == 1) "2/2" else "1/2",
-                subLabel = null,
-                rect = KeyRect(0f, rh * 2f, 0.15f, rh),
-                role = KeyRole.FUNCTION,
-                tap = KeyAction("sym_page_toggle"),
-                longPress = null,
-                flick = null
-            )
-        )
-        val row2 = if (page == 1) {
-            listOf("@", "「", "」", "；", "：", "・", "？")
-        } else {
-            listOf("『", "』", "【", "】", "※", "★", "♪")
-        }
-        for ((i, sym) in row2.withIndex()) {
-            keys.add(
-                KeySpec(
-                    id = "sym_p${page}_r2_$i",
-                    label = sym,
-                    subLabel = null,
-                    rect = KeyRect(0.15f + i * 0.10f, rh * 2f, 0.10f, rh),
-                    role = KeyRole.CHARACTER,
-                    tap = KeyAction("symbol_text", sym),
-                    longPress = null,
-                    flick = null
-                )
-            )
-        }
-        keys.add(
-            KeySpec(
-                id = "sym_backspace",
-                label = "⌫",
-                subLabel = null,
-                rect = KeyRect(0.85f, rh * 2f, 0.15f, rh),
-                role = KeyRole.FUNCTION,
-                tap = KeyAction("backspace"),
-                longPress = KeyAction("custom_command", "delete_word"),
-                flick = null
-            )
-        )
-        keys.add(
-            KeySpec(
-                id = "sym_back",
-                label = "あ/ABC",
-                subLabel = null,
-                rect = KeyRect(0f, rh * 3f, 0.20f, rh),
-                role = KeyRole.FUNCTION,
-                tap = KeyAction("sym_back"),
-                longPress = KeyAction("custom_command", "switch_12key"),
-                flick = null
-            )
-        )
-        keys.add(
-            KeySpec(
-                id = "sym_list",
-                label = "一覧",
-                subLabel = null,
-                rect = KeyRect(0.20f, rh * 3f, 0.12f, rh),
-                role = KeyRole.SYMBOLS,
-                tap = KeyAction("open_symbols_panel"),
-                longPress = KeyAction("open_emoji"),
-                flick = null
-            )
-        )
-        keys.add(
-            KeySpec(
-                id = "sym_comma",
-                label = "、",
-                subLabel = null,
-                rect = KeyRect(0.32f, rh * 3f, 0.10f, rh),
-                role = KeyRole.CHARACTER,
-                tap = KeyAction("symbol_text", "、"),
-                longPress = KeyAction("symbol_text", ","),
-                flick = null
-            )
-        )
-        keys.add(
-            KeySpec(
-                id = "sym_space",
-                label = "空白",
-                subLabel = null,
-                rect = KeyRect(0.42f, rh * 3f, 0.28f, rh),
-                role = KeyRole.SPACE,
-                tap = KeyAction("space"),
-                longPress = null,
-                flick = null
-            )
-        )
-        keys.add(
-            KeySpec(
-                id = "sym_period",
-                label = "。",
-                subLabel = null,
-                rect = KeyRect(0.70f, rh * 3f, 0.10f, rh),
-                role = KeyRole.CHARACTER,
-                tap = KeyAction("symbol_text", "。"),
-                longPress = KeyAction("symbol_text", "."),
-                flick = null
-            )
-        )
-        keys.add(
-            KeySpec(
-                id = "sym_enter",
-                label = "⏎",
-                subLabel = null,
-                rect = KeyRect(0.80f, rh * 3f, 0.20f, rh),
-                role = KeyRole.PRIMARY_ACTION,
-                tap = KeyAction("enter"),
-                longPress = null,
-                flick = null
-            )
-        )
-        return keys
-    }
+    private fun activeKeys(spec: KeyboardLayoutSpec): List<KeySpec> =
+        if (symbolPage == 1) JisSymbolLayout.keys(symShiftActive) else spec.keys
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -322,17 +158,21 @@ class QwertyGlideView(context: Context) : View(context) {
         val keys = activeKeys(spec)
 
         for (k in keys) {
+            val isNarrow = k.rect.w < 0.085f
+            val hGap = if (isNarrow) 1.2f * density else gap
             r.set(
-                k.rect.x * w + gap,
+                k.rect.x * w + hGap,
                 k.rect.y * h + gap,
-                (k.rect.x + k.rect.w) * w - gap,
+                (k.rect.x + k.rect.w) * w - hGap,
                 (k.rect.y + k.rect.h) * h - gap
             )
             val isPressed = activeKey?.id == k.id && !isGliding
+            val isSymShiftOn = symbolPage == 1 && k.tap.type == "sym_shift" && symShiftActive
             val paint = when {
                 isPressed -> pressedPaint
                 k.role == KeyRole.PRIMARY_ACTION -> accentBgPaint
                 symbolPage == 0 && k.tap.type == "shift" && shiftActive -> accentBgPaint
+                isSymShiftOn -> accentBgPaint
                 k.role == KeyRole.CHARACTER || k.role == KeyRole.SPACE -> keyBgPaint
                 else -> fnBgPaint
             }
@@ -350,8 +190,17 @@ class QwertyGlideView(context: Context) : View(context) {
                 continue
             }
 
-            if (symbolPage == 0 && k.role == KeyRole.CHARACTER && !k.subLabel.isNullOrEmpty()) {
-                canvas.drawText(k.subLabel, r.right - 3.5f * density, r.top + 10.5f * density, subLabelPaint)
+            val hasSub = (symbolPage == 0 || symbolPage == 1) &&
+                k.role == KeyRole.CHARACTER &&
+                !k.subLabel.isNullOrEmpty()
+            if (hasSub) {
+                if (isNarrow) {
+                    subLabelPaint.textSize = 8.5f * density
+                    canvas.drawText(k.subLabel!!, r.right - 2.0f * density, r.top + 9.5f * density, subLabelPaint)
+                } else {
+                    subLabelPaint.textSize = 9.5f * density
+                    canvas.drawText(k.subLabel!!, r.right - 3.5f * density, r.top + 10.5f * density, subLabelPaint)
+                }
             }
 
             val displayLabel = when {
@@ -359,17 +208,23 @@ class QwertyGlideView(context: Context) : View(context) {
                 symbolPage == 0 && shiftActive && k.role == KeyRole.CHARACTER && k.label.length == 1 -> k.label.uppercase()
                 else -> k.label
             }
-            val tp = if (k.role == KeyRole.PRIMARY_ACTION) accentLabelPaint else labelPaint
-            tp.textSize = when (k.role) {
-                KeyRole.SYMBOLS -> 13.5f * density
-                KeyRole.FUNCTION -> 13.5f * density
-                KeyRole.PRIMARY_ACTION -> 16f * density
-                KeyRole.SPACE -> 13f * density
-                KeyRole.CHARACTER -> 18f * density
+            val tp = if (k.role == KeyRole.PRIMARY_ACTION || isSymShiftOn) accentLabelPaint else labelPaint
+            tp.textSize = when {
+                k.role == KeyRole.SYMBOLS -> 13.5f * density
+                k.role == KeyRole.FUNCTION -> 13.5f * density
+                k.role == KeyRole.PRIMARY_ACTION -> 16f * density
+                k.role == KeyRole.SPACE -> 13f * density
+                k.role == KeyRole.CHARACTER && isNarrow -> 15.5f * density
+                k.role == KeyRole.CHARACTER -> 18f * density
                 else -> 16f * density
             }
+            val baselineNudge = when {
+                isNarrow && hasSub -> 2.5f * density
+                symbolPage == 1 && hasSub -> 1.5f * density
+                else -> 0f
+            }
             val fm = tp.fontMetrics
-            canvas.drawText(displayLabel, r.centerX(), r.centerY() - (fm.ascent + fm.descent) * 0.5f, tp)
+            canvas.drawText(displayLabel, r.centerX(), r.centerY() - (fm.ascent + fm.descent) * 0.5f + baselineNudge, tp)
         }
 
         if (isGliding && trail.size >= 2) {
@@ -523,8 +378,11 @@ class QwertyGlideView(context: Context) : View(context) {
                                         onKeyAction?.invoke(key.tap)
                                     }
                                 }
-                                "sym_page_toggle" -> symbolPage = if (symbolPage == 1) 2 else 1
-                                "sym_back" -> symbolPage = 0
+                                "sym_shift" -> symShiftActive = !symShiftActive
+                                "sym_back" -> {
+                                    symbolPage = 0
+                                    symShiftActive = false
+                                }
                                 else -> {
                                     val act = when {
                                         symbolPage == 0 && shiftActive && key.tap.type == "romaji" && key.tap.value != null -> {
