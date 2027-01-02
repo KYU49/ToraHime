@@ -7,9 +7,26 @@ enum class EngineMode(val wireName: String, val displayLabel: String) {
     NAGAMOCHI_ONLY("nagamochi_only", "Nagamochi のみ（RWKV-7 文脈重視）"),
     LEXICON_ONLY("lexicon_only", "辞書のみ（軽量フォールバック）");
 
+    fun isRwkvDirect(): Boolean =
+        this == TORAHIME_ENGINE_ONLY || this == NAGAMOCHI_ONLY
+
     companion object {
         fun fromWire(value: String): EngineMode =
             entries.firstOrNull { it.wireName == value } ?: TORAHIME_ENGINE_ONLY
+    }
+}
+
+enum class ComposingSpaceAction(val wireName: String, val displayLabel: String) {
+    INSERT_SPACE("insert_space", "未変換のままスペースを入れる（デフォルト）"),
+    CYCLE_LAST_SEGMENT("cycle_last_segment", "最後の文節（文字）を変換・候補切替"),
+    OPEN_LAST_CANDIDATES("open_last_candidates", "最後の文節の変換候補一覧を開く"),
+    COMMIT("commit", "確定する（スペースなし）"),
+    COMMIT_AND_SPACE("commit_and_space", "確定してスペースを入れる"),
+    NONE("none", "何もしない");
+
+    companion object {
+        fun fromWire(value: String?): ComposingSpaceAction =
+            entries.firstOrNull { it.wireName == value } ?: INSERT_SPACE
     }
 }
 

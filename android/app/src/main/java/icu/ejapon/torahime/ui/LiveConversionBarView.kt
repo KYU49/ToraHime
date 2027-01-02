@@ -44,6 +44,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
     private val commitBtn: TextView
     private val undoBtn: TextView
     private var lastReadingLen = 0
+    private var lastCursorReadingPos = -1
 
     init {
         orientation = HORIZONTAL
@@ -154,7 +155,9 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
             "上: 読みの区切り(｜) ／ 下: 変換タップ"
         }
         val shouldScrollRight = state.reading.length > lastReadingLen && state.cursorReadingPos >= state.reading.length
+        val cursorMoved = state.cursorReadingPos != lastCursorReadingPos
         lastReadingLen = state.reading.length
+        lastCursorReadingPos = state.cursorReadingPos
         textCanvas.clearDeleteSweepPreview()
         val caretX = textCanvas.setConversion(
             state.reading,
@@ -163,7 +166,7 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
             state.cursorReadingPos,
             state.cursorDisplayPos
         )
-        if (caretX != null) {
+        if (caretX != null && (cursorMoved || shouldScrollRight)) {
             scrollView.post {
                 val viewW = scrollView.width
                 if (viewW > 0) {
@@ -342,7 +345,7 @@ private class ConversionStripCanvas(context: Context) : View(context) {
         recomputeLayout(segs)
         requestLayout()
         invalidate()
-        return if (segs.isNotEmpty() && cursorReadingPos < reading.codePointCount(0, reading.length)) {
+        return if (segs.isNotEmpty()) {
             computeReadingCaretX(cursorReadingPos)
         } else {
             null

@@ -3,6 +3,7 @@ package icu.ejapon.torahime.settings
 import android.content.Context
 import icu.ejapon.torahime.clipboard.ClipboardLimitMode
 import icu.ejapon.torahime.clipboard.ClipboardPolicy
+import icu.ejapon.torahime.model.ComposingSpaceAction
 import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.EngineMode
 import icu.ejapon.torahime.ui.QwertyNumberRowMode
@@ -37,6 +38,12 @@ class PrefsStore(private val context: Context) {
                 ?: EngineMode.TORAHIME_ENGINE_ONLY.wireName
         )
         set(value) = prefs.edit().putString(KEY_MODE, value.wireName).apply()
+
+    var composingSpaceAction: ComposingSpaceAction
+        get() = ComposingSpaceAction.fromWire(
+            prefs.getString(KEY_COMPOSING_SPACE_ACTION, ComposingSpaceAction.INSERT_SPACE.wireName)
+        )
+        set(value) = prefs.edit().putString(KEY_COMPOSING_SPACE_ACTION, value.wireName).apply()
 
     var activeQwertyPreset: String
         get() = prefs.getString(KEY_QWERTY_PRESET, "default_qwerty.json") ?: "default_qwerty.json"
@@ -176,6 +183,7 @@ class PrefsStore(private val context: Context) {
         private const val CURRENT_MIGRATION_VER = 3
         private const val KEY_MIGRATION_VER = "prefs_migration_ver"
         private const val KEY_MODE = "engine_mode"
+        private const val KEY_COMPOSING_SPACE_ACTION = "composing_space_action"
         private const val KEY_QWERTY_PRESET = "qwerty_preset"
         private const val KEY_QWERTY_SYMBOL_STYLE = "qwerty_symbol_style"
         private const val KEY_QWERTY_NUMBER_ROW_MODE = "qwerty_number_row_mode"

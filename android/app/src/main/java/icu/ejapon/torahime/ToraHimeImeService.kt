@@ -21,6 +21,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import icu.ejapon.torahime.clipboard.ClipboardStore
+import icu.ejapon.torahime.model.ComposingSpaceAction
 import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.EngineMode
 import icu.ejapon.torahime.model.KeyAction
@@ -93,11 +94,12 @@ class ToraHimeImeService : InputMethodService() {
     private var isPasswordField: Boolean = false
     private var currentKbHeight: Int = 0
     private var currentState: LiveConversionState = LiveConversionState()
-    private var hasUndoableCommit = false
-    private var lastCommittedText: String = ""
+    private val postCommitUndoStack = PostCommitUndoStack(maxEntries = 24)
     private var lastCommittedStandaloneIText: String = ""
-    private var lastSweepDeleted: String = ""
-    private var lastSweepDir: DeleteSweepDirection? = null
+    private var spaceCycleReading: String = ""
+    private var spaceCycleSegIdx: Int = -1
+    private var spaceCycleCandidates: List<String> = emptyList()
+    private var spaceCycleIdx: Int = -1
     private var enShiftActive = false
     private var lastSetComposingLen = -1
     private var lastSetComposingCursor = -1
@@ -180,27 +182,25 @@ class ToraHimeImeService : InputMethodService() {
 
         barView = LiveConversionBarView(this).apply {
             onToggleReadingBoundary = { readingIdx ->
+                clearSpaceCycleCache()
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = bumpInputGen()
                 hasPendingComposing = true
                 runEngine({ ToraHimeNative.toggleBoundaryReading(readingIdx) }) { json ->
                     applyStateJson(json, gen)
-                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY &&
-                        prefs.engineMode != EngineMode.TORAHIME_ENGINE_ONLY
-                    ) {
+                    if (!prefs.engineMode.isRwkvDirect()) {
                         scheduleRefineIfNeeded()
                     }
                 }
             }
             onToggleBoundary = { displayIdx ->
+                clearSpaceCycleCache()
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = bumpInputGen()
                 hasPendingComposing = true
                 runEngine({ ToraHimeNative.toggleBoundary(displayIdx) }) { json ->
                     applyStateJson(json, gen)
-                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY &&
-                        prefs.engineMode != EngineMode.TORAHIME_ENGINE_ONLY
-                    ) {
+                    if (!prefs.engineMode.isRwkvDirect()) {
                         scheduleRefineIfNeeded()
                     }
                 }
@@ -219,12 +219,15 @@ class ToraHimeImeService : InputMethodService() {
                             reading = segSnapshot?.reading.orEmpty(),
                             selectedSurface = segSnapshot?.surface
                         ) { surface ->
+                            clearSpaceCycleCache()
                             mainHandler.removeCallbacks(refineRunnable)
                             val gen = bumpInputGen()
                             hasPendingComposing = true
                             runEngine({ ToraHimeNative.selectCandidate(segIdx, surface) }) { j ->
                                 applyStateJson(j, gen)
-                                scheduleRefineIfNeeded()
+                                if (!prefs.engineMode.isRwkvDirect() || !currentState.usedNagamochi) {
+                                    scheduleRefineIfNeeded()
+                                }
                             }
                         }
                     }
@@ -232,20 +235,27 @@ class ToraHimeImeService : InputMethodService() {
             }
             onCommitClicked = { commitCurrent() }
             onCommitDirect = { word ->
+                clearSpaceCycleCache()
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = bumpInputGen()
+                val approxStart = currentInputConnection?.let { ic ->
+                    if (lastComposingStart >= 0) {
+                        lastComposingStart
+                    } else {
+                        currentAbsSelection(ic).first
+                    }
+                } ?: -1
                 safeExec {
                     if (!ToraHimeNative.ensureLoaded()) return@safeExec
                     val committed = ToraHimeNative.commitDirect(word)
                     mainHandler.post {
                         if (gen != inputGen.get()) return@post
                         if (committed.isNotEmpty()) {
-                            runCatching { currentInputConnection?.commitText(committed, 1) }
-                            hasUndoableCommit = true
-                            lastCommittedText = committed
+                            val ic = currentInputConnection
+                            val startBefore = if (approxStart >= 0) approxStart else ic?.let { currentAbsSelection(it).first } ?: -1
+                            runCatching { ic?.commitText(committed, 1) }
+                            postCommitUndoStack.push(PostCommitUndoEntry.CommittedPhrase(committed, startBefore))
                             lastCommittedStandaloneIText = ""
-                            lastSweepDeleted = ""
-                            lastSweepDir = null
                             hasPendingComposing = false
                             currentState = LiveConversionState()
                             lastSetComposingLen = -1
@@ -308,13 +318,14 @@ class ToraHimeImeService : InputMethodService() {
             onDeleteSweepMove = ::updateDeleteSweep
             onDeleteSweepEnd = ::finishDeleteSweep
             onGlidePointsWithShift = { pointsJson, hadShift ->
+                clearSpaceCycleCache()
                 mainHandler.removeCallbacks(refineRunnable)
                 val gen = bumpInputGen()
                 val wasEmpty = !isComposingActive()
                 val pendingI = lastCommittedStandaloneIText
                 val preferEn = qwertyEnglishMode
                 hasPendingComposing = true
-                clearPostCommitUndo()
+                lastCommittedStandaloneIText = ""
                 safeExec {
                     if (!ToraHimeNative.ensureLoaded()) return@safeExec
                     val resp = ToraHimeNative.decodeGlideWithOptionsJson(pointsJson, preferEn, hadShift)
@@ -351,8 +362,7 @@ class ToraHimeImeService : InputMethodService() {
                 if (catId == "symbols" || catId == "numbers" || isComposingActive()) {
                     dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(txt) }, scheduleRefine = true)
                 } else {
-                    clearPostCommitUndo()
-                    runCatching { currentInputConnection?.commitText(txt, 1) }
+                    commitDirectTracked(txt)
                 }
             }
             onBackspace = { handleBackspace() }
@@ -362,12 +372,11 @@ class ToraHimeImeService : InputMethodService() {
             onInsertText = { txt ->
                 if (isComposingActive()) {
                     commitCurrent {
-                        runCatching { currentInputConnection?.commitText(txt, 1) }
+                        commitDirectTracked(txt)
                         showPanel(activeKeyboardMode)
                     }
                 } else {
-                    clearPostCommitUndo()
-                    runCatching { currentInputConnection?.commitText(txt, 1) }
+                    commitDirectTracked(txt)
                     showPanel(activeKeyboardMode)
                 }
             }
@@ -404,7 +413,9 @@ class ToraHimeImeService : InputMethodService() {
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         isPasswordField = QwertyLayoutComposer.isPasswordInputType(attribute?.inputType ?: 0)
-        clearPostCommitUndo()
+        if (!restarting) {
+            clearPostCommitUndo(clearNative = true)
+        }
         cancelComposingLocalAndNative(finishInInputConnection = false)
     }
 
@@ -594,11 +605,29 @@ class ToraHimeImeService : InputMethodService() {
                 }
             }
             is ComposingSelectionPolicy.SelectionAction.CancelComposing -> {
-                clearPostCommitUndo()
+                if (editorTextLength == 0) {
+                    clearPostCommitUndo(clearNative = true)
+                }
                 cancelComposingLocalAndNative(finishInInputConnection = action.finishInIc)
                 syncSurroundingContext()
             }
         }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (isComposingActive()) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    handleAction(KeyAction("cursor_up"))
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    handleAction(KeyAction("cursor_down"))
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -612,7 +641,7 @@ class ToraHimeImeService : InputMethodService() {
             petalOverlay.clear()
         }
         if (finishingInput) {
-            clearPostCommitUndo()
+            clearPostCommitUndo(clearNative = true)
             cancelComposingLocalAndNative(finishInInputConnection = false)
         }
         super.onFinishInputView(finishingInput)
@@ -628,17 +657,50 @@ class ToraHimeImeService : InputMethodService() {
     }
 
     private fun shouldShowBarUndo(): Boolean =
-        hasUndoableCommit && activeKeyboardMode == PanelMode.QWERTY
+        postCommitUndoStack.isNotEmpty() && activeKeyboardMode == PanelMode.QWERTY
 
     private fun isComposingActive(): Boolean =
         currentState.reading.isNotEmpty() || currentState.displayText.isNotEmpty() || hasPendingComposing
 
-    private fun clearPostCommitUndo() {
-        hasUndoableCommit = false
-        lastCommittedText = ""
+    private fun clearSpaceCycleCache() {
+        spaceCycleReading = ""
+        spaceCycleSegIdx = -1
+        spaceCycleCandidates = emptyList()
+        spaceCycleIdx = -1
+    }
+
+    private fun currentAbsSelection(ic: android.view.inputmethod.InputConnection): Pair<Int, Int> {
+        return runCatching {
+            ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
+                val base = et.startOffset.coerceAtLeast(0)
+                val s = (base + et.selectionStart).coerceAtLeast(0)
+                val e = (base + et.selectionEnd).coerceAtLeast(s)
+                s to e
+            } ?: (-1 to -1)
+        }.getOrDefault(-1 to -1)
+    }
+
+    private fun commitDirectTracked(txt: String) {
+        if (txt.isEmpty()) return
+        val ic = currentInputConnection
+        val pos = ic?.let { currentAbsSelection(it).first } ?: -1
+        runCatching { ic?.commitText(txt, 1) }
+        postCommitUndoStack.push(PostCommitUndoEntry.DirectInsert(txt, pos))
         lastCommittedStandaloneIText = ""
-        lastSweepDeleted = ""
-        lastSweepDir = null
+        refreshBar()
+    }
+
+    private fun clearPostCommitUndo(clearNative: Boolean = true) {
+        postCommitUndoStack.clear()
+        lastCommittedStandaloneIText = ""
+        clearSpaceCycleCache()
+        if (clearNative) {
+            safeExec {
+                if (ToraHimeNative.ensureLoaded()) {
+                    ToraHimeNative.clearCommitHistory()
+                }
+            }
+        }
     }
 
     private fun refreshBar() {
@@ -666,6 +728,7 @@ class ToraHimeImeService : InputMethodService() {
     }
 
     private fun cancelComposingLocalAndNative(finishInInputConnection: Boolean = false) {
+        clearSpaceCycleCache()
         mainHandler.removeCallbacks(refineRunnable)
         bumpInputGen()
         candidatePopup.dismiss()
@@ -906,6 +969,7 @@ class ToraHimeImeService : InputMethodService() {
                 buf.take(safeCount)
             }
             val ic = currentInputConnection
+            val cursorBefore = ic?.let { currentAbsSelection(it).first } ?: -1
             if (hadComposing) {
                 cancelComposingLocalAndNative(finishInInputConnection = true)
             }
@@ -916,14 +980,20 @@ class ToraHimeImeService : InputMethodService() {
                     ic?.deleteSurroundingText(0, count)
                 }
             }
-            hasUndoableCommit = false
-            lastCommittedText = ""
-            lastSweepDeleted = deletedChunk
-            lastSweepDir = dir
-            syncSurroundingContext()
-            if (!hadComposing) {
-                refreshBar()
+            val approxPos = if (cursorBefore >= 0) {
+                if (dir == DeleteSweepDirection.BACKWARD) (cursorBefore - safeCount).coerceAtLeast(0) else cursorBefore
+            } else {
+                -1
             }
+            postCommitUndoStack.push(
+                PostCommitUndoEntry.DeletedText(
+                    text = deletedChunk,
+                    forward = (dir == DeleteSweepDirection.FORWARD),
+                    approxPos = approxPos
+                )
+            )
+            syncSurroundingContext()
+            refreshBar()
         } else {
             refreshBar()
         }
@@ -961,18 +1031,20 @@ class ToraHimeImeService : InputMethodService() {
         if (rLen == 0) return
         if (rLen == 1 && currentState.displayText == currentState.reading) return
         val delayMs = when (prefs.engineMode) {
-            EngineMode.MITSUME_ONLY -> 130L
-            EngineMode.HYBRID, EngineMode.NAGAMOCHI_ONLY, EngineMode.TORAHIME_ENGINE_ONLY -> 150L
+            EngineMode.TORAHIME_ENGINE_ONLY -> 65L
+            EngineMode.MITSUME_ONLY -> 110L
+            EngineMode.HYBRID, EngineMode.NAGAMOCHI_ONLY -> 120L
             EngineMode.LEXICON_ONLY -> return
         }
         mainHandler.postDelayed(refineRunnable, delayMs)
     }
 
     private fun dispatchCoalescedEdit(mutate: () -> Unit, scheduleRefine: Boolean = true) {
+        clearSpaceCycleCache()
         mainHandler.removeCallbacks(refineRunnable)
         val gen = bumpInputGen()
         hasPendingComposing = true
-        clearPostCommitUndo()
+        lastCommittedStandaloneIText = ""
         inFlightKeystrokes.incrementAndGet()
         safeExec {
             try {
@@ -1028,15 +1100,13 @@ class ToraHimeImeService : InputMethodService() {
                     if (isComposingActive()) {
                         dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(out) }, scheduleRefine = true)
                     } else {
-                        clearPostCommitUndo()
-                        runCatching { currentInputConnection?.commitText(out, 1) }
+                        commitDirectTracked(out)
                     }
                     return
                 }
                 if (currentPanel == PanelMode.QWERTY && qwertyEnglishMode && !isComposingActive()) {
                     val out = applyWidthIfNeeded(raw, "english")
-                    clearPostCommitUndo()
-                    runCatching { currentInputConnection?.commitText(out, 1) }
+                    commitDirectTracked(out)
                     return
                 }
                 val stateName = if (isComposingActive()) "composing" else "pre_composition"
@@ -1050,8 +1120,7 @@ class ToraHimeImeService : InputMethodService() {
                     if (isComposingActive()) {
                         dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(v) }, scheduleRefine = true)
                     } else {
-                        clearPostCommitUndo()
-                        runCatching { currentInputConnection?.commitText(v, 1) }
+                        commitDirectTracked(v)
                     }
                     return
                 }
@@ -1065,8 +1134,11 @@ class ToraHimeImeService : InputMethodService() {
                 if (isComposingActive()) {
                     commitCurrent()
                 } else {
-                    clearPostCommitUndo()
+                    val pos = currentInputConnection?.let { currentAbsSelection(it).first } ?: -1
+                    postCommitUndoStack.push(PostCommitUndoEntry.DirectInsert("\n", pos))
+                    lastCommittedStandaloneIText = ""
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+                    refreshBar()
                 }
             }
             "space" -> {
@@ -1078,13 +1150,30 @@ class ToraHimeImeService : InputMethodService() {
                 }
                 val sp = applyWidthIfNeeded(" ", spState)
                 if (isComposingActive()) {
-                    commitCurrent(trailingText = sp)
+                    when (prefs.composingSpaceAction) {
+                        ComposingSpaceAction.INSERT_SPACE -> {
+                            dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(sp) }, scheduleRefine = true)
+                        }
+                        ComposingSpaceAction.CYCLE_LAST_SEGMENT -> {
+                            cycleLastSegmentWithSpace()
+                        }
+                        ComposingSpaceAction.OPEN_LAST_CANDIDATES -> {
+                            openLastCandidatesWithSpace()
+                        }
+                        ComposingSpaceAction.COMMIT -> {
+                            commitCurrent()
+                        }
+                        ComposingSpaceAction.COMMIT_AND_SPACE -> {
+                            commitCurrent(trailingText = sp)
+                        }
+                        ComposingSpaceAction.NONE -> Unit
+                    }
                 } else {
-                    clearPostCommitUndo()
-                    runCatching { currentInputConnection?.commitText(sp, 1) }
+                    commitDirectTracked(sp)
                 }
             }
             "cursor_left" -> {
+                clearSpaceCycleCache()
                 if (isComposingActive()) {
                     mainHandler.removeCallbacks(refineRunnable)
                     val gen = bumpInputGen()
@@ -1092,11 +1181,12 @@ class ToraHimeImeService : InputMethodService() {
                         applyStateJson(json, gen)
                     }
                 } else {
-                    clearPostCommitUndo()
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                    refreshBar()
                 }
             }
             "cursor_right" -> {
+                clearSpaceCycleCache()
                 if (isComposingActive()) {
                     mainHandler.removeCallbacks(refineRunnable)
                     val gen = bumpInputGen()
@@ -1104,17 +1194,35 @@ class ToraHimeImeService : InputMethodService() {
                         applyStateJson(json, gen)
                     }
                 } else {
-                    clearPostCommitUndo()
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    refreshBar()
                 }
             }
             "cursor_up" -> {
-                clearPostCommitUndo()
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
+                clearSpaceCycleCache()
+                if (isComposingActive()) {
+                    mainHandler.removeCallbacks(refineRunnable)
+                    val gen = bumpInputGen()
+                    runEngine({ ToraHimeNative.moveCursor(-1_000_000) }) { json ->
+                        applyStateJson(json, gen)
+                    }
+                } else {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_UP)
+                    refreshBar()
+                }
             }
             "cursor_down" -> {
-                clearPostCommitUndo()
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
+                clearSpaceCycleCache()
+                if (isComposingActive()) {
+                    mainHandler.removeCallbacks(refineRunnable)
+                    val gen = bumpInputGen()
+                    runEngine({ ToraHimeNative.moveCursor(1_000_000) }) { json ->
+                        applyStateJson(json, gen)
+                    }
+                } else {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_DOWN)
+                    refreshBar()
+                }
             }
             "undo" -> handleUndo()
             "globe_switch" -> {
@@ -1152,7 +1260,107 @@ class ToraHimeImeService : InputMethodService() {
         }
     }
 
+    private fun targetSegmentIndexForSpace(): Int {
+        val segs = currentState.segments
+        if (segs.isEmpty()) return -1
+        val cur = currentState.cursorReadingPos
+        val containing = segs.indexOfFirst { cur in (it.readingStart + 1)..it.readingEnd }
+        return if (containing >= 0) containing else segs.lastIndex
+    }
+
+    private fun cycleLastSegmentWithSpace() {
+        val segIdx = targetSegmentIndexForSpace()
+        if (segIdx < 0) return
+        val seg = currentState.segments[segIdx]
+        val readingKey = currentState.reading
+        mainHandler.removeCallbacks(refineRunnable)
+        val gen = bumpInputGen()
+        hasPendingComposing = true
+
+        if (spaceCycleReading == readingKey &&
+            spaceCycleSegIdx == segIdx &&
+            spaceCycleCandidates.isNotEmpty()
+        ) {
+            val nextIdx = (spaceCycleIdx + 1) % spaceCycleCandidates.size
+            val nextSurf = spaceCycleCandidates[nextIdx]
+            spaceCycleIdx = nextIdx
+            runEngine({ ToraHimeNative.selectCandidate(segIdx, nextSurf) }) { json ->
+                applyStateJson(json, gen)
+                if (currentState.reading != readingKey) {
+                    clearSpaceCycleCache()
+                }
+                if (!prefs.engineMode.isRwkvDirect() || !currentState.usedNagamochi) {
+                    scheduleRefineIfNeeded()
+                }
+            }
+            return
+        }
+
+        safeExec {
+            if (!ToraHimeNative.ensureLoaded()) return@safeExec
+            val cands = ConversionStateParser.parseCandidates(ToraHimeNative.segmentCandidates(segIdx))
+            val texts = cands.map { it.text }.distinct()
+            if (texts.isEmpty()) return@safeExec
+            val curIdx = texts.indexOf(seg.surface).coerceAtLeast(0)
+            val nextIdx = if (texts.size >= 2) (curIdx + 1) % texts.size else 0
+            val nextSurf = texts[nextIdx]
+            val json = if (gen == inputGen.get()) ToraHimeNative.selectCandidate(segIdx, nextSurf) else ""
+            if (json.isNotEmpty()) {
+                mainHandler.post {
+                    if (gen != inputGen.get()) return@post
+                    applyStateJson(json, gen)
+                    if (currentState.reading == readingKey) {
+                        spaceCycleReading = readingKey
+                        spaceCycleSegIdx = segIdx
+                        spaceCycleCandidates = texts
+                        spaceCycleIdx = nextIdx
+                    } else {
+                        clearSpaceCycleCache()
+                    }
+                    if (!prefs.engineMode.isRwkvDirect() || !currentState.usedNagamochi) {
+                        scheduleRefineIfNeeded()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openLastCandidatesWithSpace() {
+        val segIdx = targetSegmentIndexForSpace()
+        if (segIdx < 0) return
+        val segSnapshot = currentState.segments[segIdx]
+        safeExec {
+            if (!ToraHimeNative.ensureLoaded()) return@safeExec
+            val cands = ConversionStateParser.parseCandidates(ToraHimeNative.segmentCandidates(segIdx))
+            mainHandler.post {
+                if (!::barView.isInitialized || cands.isEmpty()) return@post
+                val loc = IntArray(2)
+                barView.getLocationOnScreen(loc)
+                val anchorX = loc[0] + (barView.width * 0.72f).toInt()
+                candidatePopup.show(
+                    anchor = barView,
+                    screenX = anchorX,
+                    candidates = cands,
+                    reading = segSnapshot.reading,
+                    selectedSurface = segSnapshot.surface
+                ) { surface ->
+                    clearSpaceCycleCache()
+                    mainHandler.removeCallbacks(refineRunnable)
+                    val gen = bumpInputGen()
+                    hasPendingComposing = true
+                    runEngine({ ToraHimeNative.selectCandidate(segIdx, surface) }) { j ->
+                        applyStateJson(j, gen)
+                        if (!prefs.engineMode.isRwkvDirect() || !currentState.usedNagamochi) {
+                            scheduleRefineIfNeeded()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun handleUndo() {
+        clearSpaceCycleCache()
         mainHandler.removeCallbacks(refineRunnable)
         candidatePopup.dismiss()
         if (isComposingActive()) {
@@ -1166,7 +1374,9 @@ class ToraHimeImeService : InputMethodService() {
                         mainHandler.post {
                             if (gen == inputGen.get()) {
                                 applyStateJson(json, gen)
-                                scheduleRefineIfNeeded()
+                                if (!prefs.engineMode.isRwkvDirect() || !currentState.usedNagamochi) {
+                                    scheduleRefineIfNeeded()
+                                }
                             }
                         }
                     }
@@ -1177,108 +1387,162 @@ class ToraHimeImeService : InputMethodService() {
             return
         }
 
-        if (hasUndoableCommit && lastCommittedText.isNotEmpty()) {
-            val expected = lastCommittedText
-            val gen = bumpInputGen()
-            safeExec {
-                if (!ToraHimeNative.ensureLoaded()) return@safeExec
-                val json = ToraHimeNative.reconvertLastCommit()
-                mainHandler.post {
-                    if (gen != inputGen.get()) return@post
-                    if (json.isEmpty()) {
-                        hasUndoableCommit = false
-                        lastCommittedText = ""
+        val ic = currentInputConnection ?: return
+        val et = runCatching { ic.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
+        val extracted = et?.text?.toString()
+        val baseOffset = et?.startOffset?.coerceAtLeast(0) ?: 0
+        val cursorAbs = if (et != null) baseOffset + et.selectionEnd.coerceAtLeast(0) else -1
+
+        while (postCommitUndoStack.isNotEmpty()) {
+            val entry = postCommitUndoStack.pop() ?: break
+            when (entry) {
+                is PostCommitUndoEntry.DirectInsert -> {
+                    val foundStart = if (extracted != null) {
+                        PostCommitUndoStack.findSpanInEditor(
+                            editorText = extracted,
+                            baseOffset = baseOffset,
+                            cursorAbs = cursorAbs,
+                            target = entry.text,
+                            approxStart = entry.approxStart
+                        )
+                    } else {
+                        -1
+                    }
+                    if (foundStart >= 0) {
+                        runCatching {
+                            ic.beginBatchEdit()
+                            ic.setSelection(foundStart + entry.text.length, foundStart + entry.text.length)
+                            ic.deleteSurroundingText(entry.text.length, 0)
+                            ic.endBatchEdit()
+                        }
                         lastCommittedStandaloneIText = ""
                         refreshBar()
-                        return@post
+                        return
                     }
-                    val ic = currentInputConnection
                     val before = runCatching {
-                        ic?.getTextBeforeCursor(expected.length, 0)?.toString()
+                        ic.getTextBeforeCursor(entry.text.length, 0)?.toString()
                     }.getOrNull()
-                    if (ic == null || before != expected) {
-                        // Editor changed externally — drop restored native composing state so buffers stay aligned.
-                        safeExec {
-                            if (ToraHimeNative.ensureLoaded()) ToraHimeNative.clearComposing()
-                        }
-                        hasUndoableCommit = false
-                        lastCommittedText = ""
+                    if (before == entry.text) {
+                        runCatching { ic.deleteSurroundingText(entry.text.length, 0) }
                         lastCommittedStandaloneIText = ""
                         refreshBar()
-                        return@post
+                        return
                     }
-                    val st = ConversionStateParser.parseLiveState(json)
-                    if (st.displayText.isEmpty()) {
-                        hasUndoableCommit = false
-                        lastCommittedText = ""
-                        lastCommittedStandaloneIText = ""
-                        refreshBar()
-                        return@post
-                    }
-                    hasUndoableCommit = false
-                    lastCommittedText = ""
-                    lastCommittedStandaloneIText = ""
-                    currentState = st
-                    hasPendingComposing = true
-                    val targetCursor = st.cursorDisplayPos.coerceIn(0, st.displayText.length)
-                    expectingSelectionSelfUpdate = true
-                    selfUpdateIgnoreUntilMs = SystemClock.uptimeMillis() + 180L
-                    lastSetComposingLen = st.displayText.length
-                    lastSetComposingCursor = targetCursor
-                    val absCursorBefore = runCatching {
-                        ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
-                            et.startOffset.coerceAtLeast(0) + et.selectionEnd
-                        }
-                    }.getOrNull()
-                    val compStart = ComposingSelectionPolicy.computeReconvertComposingStart(
-                        absCursorBefore,
-                        expected.length
-                    )
+                    // Stale direct insert (e.g., single-line Enter that inserted no newline): skip to previous entry.
+                    continue
+                }
+
+                is PostCommitUndoEntry.DeletedText -> {
                     runCatching {
+                        val canSeek = entry.approxPos >= 0 &&
+                            extracted != null &&
+                            entry.approxPos in baseOffset..(baseOffset + extracted.length)
+                        val restorePos = if (entry.forward) {
+                            if (canSeek) entry.approxPos else currentAbsSelection(ic).first
+                        } else {
+                            -1
+                        }
                         ic.beginBatchEdit()
-                        ic.finishComposingText()
-                        ic.deleteSurroundingText(expected.length, 0)
-                        ic.setComposingText(st.displayText, 1)
-                        if (compStart >= 0) {
-                            lastComposingStart = compStart
-                            if (targetCursor < st.displayText.length) {
-                                ic.setSelection(compStart + targetCursor, compStart + targetCursor)
-                                ic.setComposingRegion(compStart, compStart + st.displayText.length)
-                            }
+                        if (canSeek) {
+                            ic.setSelection(entry.approxPos, entry.approxPos)
+                        }
+                        ic.commitText(entry.text, 1)
+                        if (entry.forward && restorePos >= 0) {
+                            ic.setSelection(restorePos, restorePos)
                         }
                         ic.endBatchEdit()
                     }
+                    lastCommittedStandaloneIText = ""
                     refreshBar()
+                    return
                 }
-            }
-            return
-        }
 
-        if (lastSweepDeleted.isNotEmpty()) {
-            val txt = lastSweepDeleted
-            val dir = lastSweepDir
-            lastSweepDeleted = ""
-            lastSweepDir = null
-            runCatching {
-                val ic = currentInputConnection ?: return@runCatching
-                if (dir == DeleteSweepDirection.FORWARD) {
-                    val posBefore = runCatching {
-                        ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
-                            et.startOffset.coerceAtLeast(0) + et.selectionStart
-                        }
-                    }.getOrNull() ?: -1
-                    ic.beginBatchEdit()
-                    ic.commitText(txt, 1)
-                    if (posBefore >= 0) {
-                        ic.setSelection(posBefore, posBefore)
+                is PostCommitUndoEntry.CommittedPhrase -> {
+                    val expected = entry.text
+                    val foundStart = if (extracted != null) {
+                        PostCommitUndoStack.findSpanInEditor(
+                            editorText = extracted,
+                            baseOffset = baseOffset,
+                            cursorAbs = cursorAbs,
+                            target = expected,
+                            approxStart = entry.approxStart
+                        )
+                    } else {
+                        -1
                     }
-                    ic.endBatchEdit()
-                } else {
-                    ic.commitText(txt, 1)
+                    val matchesBeforeCursor = foundStart < 0 && runCatching {
+                        ic.getTextBeforeCursor(expected.length, 0)?.toString()
+                    }.getOrNull() == expected
+                    if (foundStart < 0 && !matchesBeforeCursor) {
+                        // Keep Rust commit_undo_stack aligned with Kotlin stack by dropping the stale entry.
+                        safeExec {
+                            if (ToraHimeNative.ensureLoaded()) ToraHimeNative.dropLastCommitSnapshot()
+                        }
+                        continue
+                    }
+
+                    val gen = bumpInputGen()
+                    safeExec {
+                        if (!ToraHimeNative.ensureLoaded()) return@safeExec
+                        val json = ToraHimeNative.reconvertLastCommit()
+                        mainHandler.post {
+                            if (gen != inputGen.get()) return@post
+                            if (json.isEmpty()) {
+                                lastCommittedStandaloneIText = ""
+                                refreshBar()
+                                return@post
+                            }
+                            val st = ConversionStateParser.parseLiveState(json)
+                            if (st.displayText.isEmpty()) {
+                                lastCommittedStandaloneIText = ""
+                                refreshBar()
+                                return@post
+                            }
+                            val liveIc = currentInputConnection ?: run {
+                                refreshBar()
+                                return@post
+                            }
+                            lastCommittedStandaloneIText = ""
+                            currentState = st
+                            hasPendingComposing = true
+                            val targetCursor = st.cursorDisplayPos.coerceIn(0, st.displayText.length)
+                            expectingSelectionSelfUpdate = true
+                            selfUpdateIgnoreUntilMs = SystemClock.uptimeMillis() + 180L
+                            lastSetComposingLen = st.displayText.length
+                            lastSetComposingCursor = targetCursor
+                            val compStart = if (foundStart >= 0) {
+                                foundStart
+                            } else {
+                                ComposingSelectionPolicy.computeReconvertComposingStart(
+                                    if (cursorAbs >= 0) cursorAbs else null,
+                                    expected.length
+                                )
+                            }
+                            runCatching {
+                                liveIc.beginBatchEdit()
+                                liveIc.finishComposingText()
+                                if (foundStart >= 0) {
+                                    liveIc.setSelection(foundStart + expected.length, foundStart + expected.length)
+                                }
+                                liveIc.deleteSurroundingText(expected.length, 0)
+                                liveIc.setComposingText(st.displayText, 1)
+                                if (compStart >= 0) {
+                                    lastComposingStart = compStart
+                                    if (targetCursor < st.displayText.length) {
+                                        liveIc.setSelection(compStart + targetCursor, compStart + targetCursor)
+                                        liveIc.setComposingRegion(compStart, compStart + st.displayText.length)
+                                    }
+                                }
+                                liveIc.endBatchEdit()
+                            }
+                            refreshBar()
+                        }
+                    }
+                    return
                 }
             }
-            refreshBar()
         }
+        refreshBar()
     }
 
     private fun toggleEnglishCase() {
@@ -1317,7 +1581,21 @@ class ToraHimeImeService : InputMethodService() {
             var idx = before.length
             while (idx > 0 && before[idx - 1].isWhitespace()) idx--
             while (idx > 0 && !before[idx - 1].isWhitespace()) idx--
-            ic.deleteSurroundingText(before.length - idx, 0)
+            val delLen = before.length - idx
+            if (delLen <= 0) return@runCatching
+            val deleted = before.substring(idx)
+            val cursorBefore = currentAbsSelection(ic).first
+            val approxPos = if (cursorBefore >= delLen) cursorBefore - delLen else -1
+            ic.deleteSurroundingText(delLen, 0)
+            postCommitUndoStack.push(
+                PostCommitUndoEntry.DeletedText(
+                    text = deleted,
+                    forward = false,
+                    approxPos = approxPos
+                )
+            )
+            lastCommittedStandaloneIText = ""
+            refreshBar()
         }
     }
 
@@ -1325,21 +1603,47 @@ class ToraHimeImeService : InputMethodService() {
         if (isComposingActive() || currentState.rawRomaji.isNotEmpty()) {
             dispatchCoalescedEdit({ ToraHimeNative.backspaceOnly() }, scheduleRefine = true)
         } else {
-            clearPostCommitUndo()
             val ic = currentInputConnection
-            val sel = runCatching { ic?.getSelectedText(0) }.getOrNull()
-            if (!sel.isNullOrEmpty()) {
-                runCatching { ic?.commitText("", 1) }
+            val sel = runCatching { ic?.getSelectedText(0)?.toString() }.getOrNull()
+            if (!sel.isNullOrEmpty() && ic != null) {
+                val selStart = currentAbsSelection(ic).first
+                runCatching { ic.commitText("", 1) }
+                postCommitUndoStack.push(
+                    PostCommitUndoEntry.DeletedText(
+                        text = sel,
+                        forward = false,
+                        approxPos = selStart
+                    )
+                )
+                lastCommittedStandaloneIText = ""
+                refreshBar()
             } else {
+                val before = runCatching { ic?.getTextBeforeCursor(1, 0)?.toString() }.getOrNull().orEmpty()
+                val cursorBefore = ic?.let { currentAbsSelection(it).first } ?: -1
+                if (before.isNotEmpty()) {
+                    val approxPos = if (cursorBefore >= before.length) cursorBefore - before.length else -1
+                    postCommitUndoStack.push(
+                        PostCommitUndoEntry.DeletedText(
+                            text = before,
+                            forward = false,
+                            approxPos = approxPos
+                        )
+                    )
+                }
+                lastCommittedStandaloneIText = ""
                 sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                refreshBar()
             }
         }
     }
 
     private fun commitCurrent(trailingText: String = "", after: (() -> Unit)? = null) {
+        clearSpaceCycleCache()
         mainHandler.removeCallbacks(refineRunnable)
         val gen = bumpInputGen()
         candidatePopup.dismiss()
+        val prevCompStart = lastComposingStart
+        val prevDispLen = currentState.displayText.length
         safeExec {
             if (!ToraHimeNative.ensureLoaded()) return@safeExec
             val committed = ToraHimeNative.commit()
@@ -1351,18 +1655,26 @@ class ToraHimeImeService : InputMethodService() {
             }
             mainHandler.post {
                 if (gen != inputGen.get()) return@post
+                val ic = currentInputConnection
+                val commitStart = if (prevCompStart >= 0) {
+                    prevCompStart
+                } else if (ic != null && prevDispLen > 0) {
+                    resolveComposingStart(ic, prevDispLen)
+                } else if (ic != null) {
+                    currentAbsSelection(ic).first
+                } else {
+                    -1
+                }
                 expectingSelectionSelfUpdate = false
                 selfUpdateIgnoreUntilMs = 0L
                 hasPendingComposing = false
                 lastSetComposingLen = -1
                 lastSetComposingCursor = -1
                 lastComposingStart = -1
-                val ic = currentInputConnection
                 val fullText = committed + trailingText
                 if (committed.isNotEmpty()) {
                     runCatching { ic?.commitText(fullText, 1) }
-                    hasUndoableCommit = true
-                    lastCommittedText = fullText
+                    postCommitUndoStack.push(PostCommitUndoEntry.CommittedPhrase(fullText, commitStart))
                     lastCommittedStandaloneIText = if (
                         committed == "い" &&
                         (trailingText.isEmpty() || trailingText == " " || trailingText == "　")
@@ -1371,12 +1683,9 @@ class ToraHimeImeService : InputMethodService() {
                     } else {
                         ""
                     }
-                    lastSweepDeleted = ""
-                    lastSweepDir = null
                 } else if (trailingText.isNotEmpty()) {
                     runCatching { ic?.commitText(trailingText, 1) }
-                    hasUndoableCommit = false
-                    lastCommittedText = ""
+                    postCommitUndoStack.push(PostCommitUndoEntry.DirectInsert(trailingText, commitStart))
                     lastCommittedStandaloneIText = ""
                 } else {
                     runCatching { ic?.finishComposingText() }
@@ -1408,8 +1717,10 @@ class ToraHimeImeService : InputMethodService() {
 
     private fun applyStateJson(json: String, gen: Long) {
         if (gen != inputGen.get()) return
-        val prevDisplay = currentState.displayText
+        val prevState = currentState
+        val prevDisplay = prevState.displayText
         val state = ConversionStateParser.parseLiveState(json)
+        if (state == prevState) return
         currentState = state
         hasPendingComposing = state.displayText.isNotEmpty() || state.reading.isNotEmpty()
         refreshBar()

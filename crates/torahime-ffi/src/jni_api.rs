@@ -391,6 +391,23 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_reco
 }
 
 #[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_dropLastCommitSnapshot(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let ok = with_engine(false, |eng| eng.drop_last_commit_snapshot());
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_clearCommitHistory(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    with_engine((), |eng| eng.clear_commit_history());
+}
+
+#[no_mangle]
 pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_toggleBoundary(
     mut env: JNIEnv,
     _class: JClass,

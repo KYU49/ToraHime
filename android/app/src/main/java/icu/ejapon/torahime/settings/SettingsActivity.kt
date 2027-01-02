@@ -37,6 +37,7 @@ import androidx.lifecycle.lifecycleScope
 import icu.ejapon.torahime.R
 import icu.ejapon.torahime.clipboard.ClipboardLimitMode
 import icu.ejapon.torahime.clipboard.ClipboardStore
+import icu.ejapon.torahime.model.ComposingSpaceAction
 import icu.ejapon.torahime.model.EngineMode
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
 import icu.ejapon.torahime.ui.QwertyNumberRowMode
@@ -645,6 +646,30 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+
+        val spaceCard = makeCard("変換中のキー操作")
+        spaceCard.addView(caption("未変換中の空白（スペース）ボタンの動作"))
+        val spaceEntries = ComposingSpaceAction.entries
+        val spaceSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                spaceEntries.map { it.displayLabel }
+            )
+            setSelection(spaceEntries.indexOf(prefs.composingSpaceAction).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = spaceEntries[pos]
+                    if (prefs.composingSpaceAction != chosen) {
+                        prefs.composingSpaceAction = chosen
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        spaceCard.addView(spaceSpinner)
+        spaceCard.addView(caption("デフォルトは「未変換のままスペースを入れる」です。最後の文字・文節の候補切替や候補一覧、確定、何もしない等へ変更できます。"))
+        parent.addView(spaceCard, cardLayoutParams())
 
         val modelCard = makeCard("AI変換モデル（迷ったらtorahime-engine）")
         modelCard.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。スマホ標準は高速＆打ち間違い強化の「s8 Q4_K_M（約45.5 MB）」、精度優先なら「t12 Q3_K_M imatrix（約53.7 MB）」がおすすめです。12層基準版（Q5/Q4）やHybrid/Mitsume/Nagamochi用モデルは下の折りたたみにあります。"))

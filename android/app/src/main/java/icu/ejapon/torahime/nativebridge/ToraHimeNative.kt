@@ -55,6 +55,8 @@ object ToraHimeNative {
     external fun refineLiveForGen(gen: Long): String
     external fun undoComposing(): String
     external fun reconvertLastCommit(): String
+    external fun dropLastCommitSnapshot(): Boolean
+    external fun clearCommitHistory()
     external fun toggleBoundary(displayIdx: Int): String
     external fun toggleBoundaryReading(readingIdx: Int): String
     external fun moveCursor(delta: Int): String
