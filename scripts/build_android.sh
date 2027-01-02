@@ -63,6 +63,7 @@ echo "==> Verifying 16KB ELF LOAD segment alignment..."
 ASSETS_DIR="$ROOT/android/app/src/main/assets"
 mkdir -p "$ASSETS_DIR"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ASSETS_DIR/THIRD_PARTY_NOTICES.md"
+cp "$ROOT/LICENSE" "$ASSETS_DIR/LICENSE"
 if [[ ! -f "$ASSETS_DIR/lexicon_lite.dict" && -n "${TORAHIME_FULL_LEXICON:-}" && -f "$TORAHIME_FULL_LEXICON" ]]; then
   echo "==> Building bundled lexicon_lite.dict from $TORAHIME_FULL_LEXICON..."
   python3 "$ROOT/scripts/build_lite_dict.py" --input "$TORAHIME_FULL_LEXICON" --output "$ASSETS_DIR/lexicon_lite.dict"

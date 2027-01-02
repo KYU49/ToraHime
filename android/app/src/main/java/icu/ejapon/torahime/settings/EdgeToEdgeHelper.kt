@@ -51,11 +51,4 @@ object EdgeToEdgeHelper {
             cornerRadius = radiusPx
             if (strokePx > 0) setStroke(strokePx, strokeColor)
         }
-
-    fun leftRoundedSheet(fillColor: Int, radiusPx: Float, strokeColor: Int = 0, strokePx: Int = 0): GradientDrawable =
-        GradientDrawable().apply {
-            setColor(fillColor)
-            cornerRadii = floatArrayOf(radiusPx, radiusPx, 0f, 0f, 0f, 0f, radiusPx, radiusPx)
-            if (strokePx > 0) setStroke(strokePx, strokeColor)
-        }
 }

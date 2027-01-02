@@ -3,7 +3,6 @@ package icu.ejapon.torahime.settings
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Outline
 import android.graphics.Rect
 import android.os.Build
 import android.util.TypedValue
@@ -32,7 +31,6 @@ class SettingsRailDrawerLayout(context: Context) : FrameLayout(context) {
     val railWidthPx: Int = dp(64)
     val desiredPeekWidthPx: Int = dp(52)
     val minPeekWidthPx: Int = dp(32)
-    private val cornerRadiusPx: Int = dp(22)
     private val grabEdgeSlopPx: Int = dp(28)
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -78,18 +76,8 @@ class SettingsRailDrawerLayout(context: Context) : FrameLayout(context) {
         menuPane = menu
         detailDrawer = detail
 
-        detail.elevation = dp(12).toFloat()
-        detail.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(
-                    0,
-                    0,
-                    view.width + cornerRadiusPx,
-                    view.height,
-                    cornerRadiusPx.toFloat()
-                )
-            }
-        }
+        detail.elevation = dp(10).toFloat()
+        detail.outlineProvider = ViewOutlineProvider.BOUNDS
         detail.clipToOutline = true
 
         addView(menu, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))

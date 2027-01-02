@@ -92,13 +92,14 @@ class SettingsDrawerMathTest {
             prevScrim = s
         }
         assertEquals(1f, SettingsDrawerMath.headingAlphaForProgress(0f), 0.001f)
-        assertEquals(0.15f, SettingsDrawerMath.headingAlphaForProgress(1f), 0.001f)
+        assertEquals(0f, SettingsDrawerMath.headingAlphaForProgress(0.7f), 0.001f)
+        assertEquals(0f, SettingsDrawerMath.headingAlphaForProgress(1f), 0.001f)
         assertEquals(1f, SettingsDrawerMath.peekScrimAlphaForProgress(0f), 0.001f)
         assertEquals(0f, SettingsDrawerMath.peekScrimAlphaForProgress(1f), 0.001f)
     }
 
     @Test
-    fun settingsActivityDefinesAllSevenCategoriesWithoutRemovedTerm() {
+    fun settingsActivityDefinesAllEightCategoriesAndStraightDrawerWithoutRemovedTerm() {
         val src = File("src/main/java/icu/ejapon/torahime/settings/SettingsActivity.kt").readText()
         val requiredCategories = listOf(
             "SETUP(",
@@ -107,11 +108,29 @@ class SettingsDrawerMathTest {
             "QWERTY(",
             "DICTIONARY(",
             "CLIPBOARD_PRIVACY(",
-            "ADVANCED("
+            "ADVANCED(",
+            "LICENSES("
         )
         for (entry in requiredCategories) {
             assertTrue("missing category $entry", src.contains(entry))
         }
         assertFalse("unexpected term in SettingsActivity.kt", src.contains("ポケモン"))
+        assertFalse("rounded sheet should not be used", src.contains("leftRoundedSheet"))
+        assertFalse("headings must not shift left into rail", src.contains("-dp(12)"))
+
+        val drawerSrc = File("src/main/java/icu/ejapon/torahime/settings/SettingsRailDrawerLayout.kt").readText()
+        assertTrue("drawer should use BOUNDS outline", drawerSrc.contains("ViewOutlineProvider.BOUNDS"))
+        assertFalse("drawer should not round corners", drawerSrc.contains("setRoundRect"))
+
+        val notices = listOf(
+            File("../../THIRD_PARTY_NOTICES.md"),
+            File("../THIRD_PARTY_NOTICES.md"),
+            File("THIRD_PARTY_NOTICES.md")
+        ).firstOrNull { it.exists() }
+        assertTrue("THIRD_PARTY_NOTICES.md should exist", notices != null)
+        val noticesText = notices!!.readText()
+        assertTrue("notices should mention torahime-engine", noticesText.contains("torahime-engine"))
+        assertTrue("notices should mention jawiki-kana-kanji-dict", noticesText.contains("jawiki-kana-kanji-dict"))
+        assertFalse("unexpected term in THIRD_PARTY_NOTICES.md", noticesText.contains("ポケモン"))
     }
 }

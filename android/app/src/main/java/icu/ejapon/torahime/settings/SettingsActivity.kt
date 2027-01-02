@@ -46,9 +46,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Organized 7-category master-detail settings home for 寅姫 (ToraHime):
+ * Organized 8-category master-detail settings home for 寅姫 (ToraHime):
  * - Left persistent icon rail (64dp) + category headings & live subtitles
- * - Elevated right-peeking detail drawer that slides left over the headings on tap or swipe
+ * - Elevated straight-edged right-peeking detail drawer that slides left over the headings on tap or swipe
+ * - Headings fade completely out before open state so strictly only icons show in the rail
  * - Tap any icon while open to switch categories; Back button / ← / rightward swipe reveals headings
  * - True Android 15 edge-to-edge layout via `EdgeToEdgeHelper`
  */
@@ -65,7 +66,8 @@ class SettingsActivity : AppCompatActivity() {
         QWERTY("QWERTY・グラインド", "配列・数字行・なぞり入力", R.drawable.ic_settings_qwerty),
         DICTIONARY("辞書・記号", "ユーザー辞書・追加辞書・半角全角", R.drawable.ic_settings_dictionary),
         CLIPBOARD_PRIVACY("履歴・プライバシー", "クリップボード・シークレット", R.drawable.ic_settings_privacy),
-        ADVANCED("上級者向け", "配列JSON編集・アプリ情報", R.drawable.ic_settings_advanced)
+        ADVANCED("上級者向け", "配列JSONの直接編集", R.drawable.ic_settings_advanced),
+        LICENSES("ライセンス・情報", "AGPL-3.0・モデル・辞書・OSS", R.drawable.ic_settings_license)
     }
 
     private data class CategoryRowViews(
@@ -157,10 +159,10 @@ class SettingsActivity : AppCompatActivity() {
 
         railDrawer.onProgressChanged = { p ->
             val headingAlpha = SettingsDrawerMath.headingAlphaForProgress(p)
-            val shiftX = -dp(12) * p
+            val headingVis = if (headingAlpha <= 0.001f) View.INVISIBLE else View.VISIBLE
             for (v in headingContainers) {
                 v.alpha = headingAlpha
-                v.translationX = shiftX
+                v.visibility = headingVis
             }
             val scrim = SettingsDrawerMath.peekScrimAlphaForProgress(p)
             peekVeil.alpha = 0.45f * scrim
@@ -236,7 +238,7 @@ class SettingsActivity : AppCompatActivity() {
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, dp(58), 0)
+            setPadding(dp(4), 0, dp(58), 0)
         }
         titleCol.addView(TextView(this).apply {
             text = getString(R.string.settings_title)
@@ -257,12 +259,15 @@ class SettingsActivity : AppCompatActivity() {
         headingContainers.add(titleCol)
         menuPane.addView(topBar)
 
-        menuPane.addView(View(this).apply {
+        val menuDivider = View(this).apply {
             setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_drawer_border))
             alpha = 0.55f
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+        }
+        menuPane.addView(menuDivider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            marginStart = dp(64)
             marginEnd = dp(52)
         })
+        headingContainers.add(menuDivider)
 
         // Scrollable category rows
         val listContent = LinearLayout(this).apply {
@@ -339,7 +344,7 @@ class SettingsActivity : AppCompatActivity() {
         val headingCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(8), dp(58), dp(8))
+            setPadding(dp(4), dp(8), dp(58), dp(8))
         }
         val titleView = TextView(this).apply {
             text = category.title
@@ -375,12 +380,7 @@ class SettingsActivity : AppCompatActivity() {
         val drawerBg = ContextCompat.getColor(this, R.color.th_drawer_bg)
         val drawerBorder = ContextCompat.getColor(this, R.color.th_drawer_border)
         val drawerRoot = FrameLayout(this).apply {
-            background = EdgeToEdgeHelper.leftRoundedSheet(
-                fillColor = drawerBg,
-                radiusPx = dp(22).toFloat(),
-                strokeColor = drawerBorder,
-                strokePx = dp(1)
-            )
+            setBackgroundColor(drawerBg)
         }
 
         val inner = LinearLayout(this).apply {
@@ -436,7 +436,7 @@ class SettingsActivity : AppCompatActivity() {
             setBackgroundColor(drawerBorder)
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
 
-        // Keep all 7 pages alive so active downloads and form states survive category switches
+        // Keep all 8 pages alive so active downloads and form states survive category switches
         val pagesContainer = FrameLayout(this)
         categoryPages.clear()
         for (category in SettingsCategory.entries) {
@@ -469,6 +469,17 @@ class SettingsActivity : AppCompatActivity() {
         drawerRoot.addView(peekVeil, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Crisp full-height straight left border separating the drawer from the icon rail
+        drawerRoot.addView(View(this).apply {
+            setBackgroundColor(drawerBorder)
+            isClickable = false
+            isFocusable = false
+        }, FrameLayout.LayoutParams(
+            dp(1),
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            Gravity.START
         ))
 
         // Left-edge drag handle pill + subtle chevron affordance
@@ -516,6 +527,7 @@ class SettingsActivity : AppCompatActivity() {
             SettingsCategory.DICTIONARY -> populateDictionaryPage(body)
             SettingsCategory.CLIPBOARD_PRIVACY -> populateClipboardPrivacyPage(body)
             SettingsCategory.ADVANCED -> populateAdvancedPage(body)
+            SettingsCategory.LICENSES -> populateLicensesPage(body)
         }
         return ScrollView(this).apply {
             isFillViewport = true
@@ -1074,13 +1086,65 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+    }
 
-        val infoCard = makeCard("アプリ情報")
-        infoCard.addView(caption("寅姫 (ToraHime) v${appVersionName()}"))
-        infoCard.addView(caption("パッケージ: $packageName"))
-        infoCard.addView(caption("ライセンス: GNU AGPL-3.0-or-later"))
-        infoCard.addView(caption("エンジン: Pure Rust + SIMD（torahime-engine / Mitsume / Nagamochi）"))
-        parent.addView(infoCard, cardLayoutParams())
+    private fun populateLicensesPage(parent: LinearLayout) {
+        val appCard = makeCard("アプリ・ソースコードライセンス")
+        appCard.addView(caption("寅姫 (ToraHime) v${appVersionName()}"))
+        appCard.addView(caption("パッケージ: $packageName"))
+        appCard.addView(caption("ソースコードライセンス: GNU AGPL-3.0-or-later"))
+        appCard.addView(caption("リポジトリ: https://github.com/KYU49/ToraHime"))
+        appCard.addView(compactButton("GNU AGPL-3.0 ライセンス全文を表示") {
+            showAssetTextDialog("GNU AGPL-3.0 ライセンス", "LICENSE")
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        parent.addView(appCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val modelDictCard = makeCard("同梱辞書・AIモデル・追加辞書のライセンス")
+        modelDictCard.addView(caption("内蔵軽量辞書 (lexicon_lite.dict): Mozc (BSD-3-Clause) / SudachiDict (Apache-2.0) / Unicode CLDR (Unicode License v3)"))
+        modelDictCard.addView(caption("torahime-engine / Nagamochi: モデル重み Apache-2.0、トークナイザー CC BY-SA 4.0（京都大学 NLP グループ由来）"))
+        modelDictCard.addView(caption("Mitsume: Apache-2.0"))
+        modelDictCard.addView(caption("追加辞書カタログ: jawiki (CC BY-SA 4.0 / MIT)、SKK-JISYO (GPL-2.0) 等（各辞書画面に個別表記）"))
+        modelDictCard.addView(compactButton("サードパーティ通知全文を表示") {
+            showAssetTextDialog("サードパーティライセンス通知", "THIRD_PARTY_NOTICES.md")
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+        parent.addView(modelDictCard, cardLayoutParams())
+
+        val ossCard = makeCard("利用しているオープンソースライブラリ")
+        ossCard.addView(caption("Android / Kotlin: AndroidX (core-ktx, appcompat), Material Components, kotlinx-coroutines — Apache License 2.0"))
+        ossCard.addView(caption("Rust クレート: serde, serde_json, memmap2, half, rustc-hash, thiserror, jni — MIT OR Apache-2.0"))
+        parent.addView(ossCard, cardLayoutParams())
+    }
+
+    private fun showAssetTextDialog(title: String, assetName: String) {
+        val textContent = runCatching {
+            assets.open(assetName).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrElse {
+            "ライセンス文書（$assetName）の読み込みに失敗しました。\nソースリポジトリ（https://github.com/KYU49/ToraHime）をご参照ください。"
+        }
+        val textView = TextView(this).apply {
+            text = textContent
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+            setTextIsSelectable(true)
+            val p = dp(14)
+            setPadding(p, dp(10), p, p)
+        }
+        val scroll = ScrollView(this).apply { addView(textView) }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("閉じる", null)
+            .show()
     }
 
     private fun refreshReadinessBanner() {
@@ -1119,7 +1183,8 @@ class SettingsActivity : AppCompatActivity() {
         val qwertySub = "$presetShort・${prefs.qwertySymbolStyle.name}・数字:${prefs.qwertyNumberRowMode.displayLabel}"
         val clipState = if (prefs.clipboardEnabled) "クリップ履歴オン" else "クリップ履歴オフ"
         val privacySub = "$clipState・${if (prefs.incognitoMode) "シークレット中" else "学習オン"}"
-        val advancedSub = "配列JSON編集・v${appVersionName()}"
+        val advancedSub = "配列JSONの直接編集"
+        val licensesSub = "AGPL-3.0・OSS・辞書/モデル"
 
         val subtitles = mapOf(
             SettingsCategory.SETUP to setupSub,
@@ -1128,7 +1193,8 @@ class SettingsActivity : AppCompatActivity() {
             SettingsCategory.QWERTY to qwertySub,
             SettingsCategory.DICTIONARY to SettingsCategory.DICTIONARY.defaultSubtitle,
             SettingsCategory.CLIPBOARD_PRIVACY to privacySub,
-            SettingsCategory.ADVANCED to advancedSub
+            SettingsCategory.ADVANCED to advancedSub,
+            SettingsCategory.LICENSES to licensesSub
         )
 
         for ((cat, views) in categoryRows) {

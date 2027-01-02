@@ -57,7 +57,7 @@ object SettingsDrawerMath {
     }
 
     fun headingAlphaForProgress(progress: Float): Float =
-        (1f - progress.coerceIn(0f, 1f) * 0.85f).coerceIn(0f, 1f)
+        (1f - progress.coerceIn(0f, 1f) * 1.6f).coerceIn(0f, 1f)
 
     fun peekScrimAlphaForProgress(progress: Float): Float =
         (1f - progress.coerceIn(0f, 1f)).coerceIn(0f, 1f)
