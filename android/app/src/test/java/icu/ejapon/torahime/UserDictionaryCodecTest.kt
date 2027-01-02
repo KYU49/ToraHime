@@ -134,4 +134,30 @@ class UserDictionaryCodecTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun supportsEmptyReadingKaomojiAndExtractsDistinctSurfaces() {
+        val tsv = "\t( ˘ω˘ )\t顔文字\tねむい\n" +
+            "かお\t(・∀・)\t顔文字\n" +
+            "\t( ˘ω˘ )\t顔文字\n" +
+            "\t無視名詞\t名詞\n" +
+            "# Gboard Dictionary version:2\n" +
+            "\tヽ(・∀・)ノ\tja-JP\t顔文字\tうれしい\n"
+        val rows = UserDictionaryCodec.parseDictionaryText(tsv)
+        assertEquals(4, rows.size)
+        assertEquals("", rows[0].reading)
+        assertEquals("( ˘ω˘ )", rows[0].surface)
+        assertTrue(rows[0].isKaomoji)
+        assertEquals("ねむい", rows[0].comment)
+        assertEquals("かお", rows[1].reading)
+        assertEquals("ヽ(・∀・)ノ", rows[3].surface)
+        assertTrue(rows[3].isKaomoji)
+
+        val serialized = UserDictionaryCodec.serializeMozcTsv(rows)
+        assertTrue(serialized.contains("\t( ˘ω˘ )\t顔文字\tねむい\n"))
+        assertTrue(!serialized.contains("無視名詞"))
+
+        val extracted = UserDictionaryCodec.extractKaomojiSurfaces(tsv)
+        assertEquals(listOf("( ˘ω˘ )", "(・∀・)", "ヽ(・∀・)ノ"), extracted)
+    }
 }

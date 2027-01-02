@@ -113,7 +113,13 @@ class ConversionStateParserTest {
         val sym = l12.keys.firstOrNull { it.tap.type == "open_symbols" }
         assertNotNull("expected ☆123 key on 12-key layout", sym)
         assertEquals(0.20f, sym!!.rect.w, 1e-4f)
-        assertEquals("open_emoji", sym.longPress?.type)
+        assertEquals(null, sym.longPress)
+        assertEquals(null, sym.flick)
+        val symEn = l12En.keys.firstOrNull { it.tap.type == "open_symbols" }
+        assertNotNull("expected ☆123 key on 12-key EN layout", symEn)
+        assertEquals(0.20f, symEn!!.rect.w, 1e-4f)
+        assertEquals(null, symEn.longPress)
+        assertEquals(null, symEn.flick)
 
         // Ensure assigning an empty flick slot round-trips cleanly.
         val updated = ConversionStateParser.assignFlickSlotInJson(
@@ -179,6 +185,7 @@ class ConversionStateParserTest {
               "keys": [
                 {"id":"left","label":"←","rect":{"x":0,"y":0.25,"w":0.2,"h":0.25},"role":"function","tap":{"type":"cursor_left"}},
                 {"id":"right","label":"→","rect":{"x":0.8,"y":0.25,"w":0.2,"h":0.25},"role":"function","tap":{"type":"cursor_right"}},
+                {"id":"symbols","label":"☆123","rect":{"x":0,"y":0.5,"w":0.2,"h":0.25},"role":"symbols","tap":{"type":"open_symbols"},"long_press":{"type":"open_emoji"},"flick":{"center":{"type":"open_symbols"},"up":{"type":"open_emoji"},"left":null,"right":null,"down":null}},
                 {"id":"ya","label":"や","rect":{"x":0.4,"y":0.5,"w":0.2,"h":0.25},"role":"character","tap":{"type":"text","value":"や"},"flick":{"center":{"type":"text","value":"や"},"left":null,"right":null}},
                 {"id":"globe","label":"🌐","rect":{"x":0,"y":0.75,"w":0.2,"h":0.25},"role":"globe","tap":{"type":"custom_command","value":"ime_picker"}}
               ]
@@ -188,12 +195,28 @@ class ConversionStateParserTest {
         assertEquals("↑↓", migrated.findKey("left")?.subLabel)
         assertEquals("cursor_up", migrated.findKey("left")?.flick?.up?.type)
         assertEquals("cursor_down", migrated.findKey("right")?.flick?.down?.type)
+        assertEquals(null, migrated.findKey("symbols")?.longPress)
+        assertEquals(null, migrated.findKey("symbols")?.flick)
         assertEquals("（", migrated.findKey("ya")?.flick?.left?.value)
         assertEquals("）", migrated.findKey("ya")?.flick?.right?.value)
         assertEquals("あa", migrated.findKey("globe")?.label)
         assertEquals("globe_switch", migrated.findKey("globe")?.tap?.type)
         assertEquals("custom_command", migrated.findKey("globe")?.longPress?.type)
         assertEquals("switch_qwerty", migrated.findKey("globe")?.longPress?.value)
+
+        val customSymLayout = """
+            {
+              "id": "default_12key",
+              "name": "12Key",
+              "kind": "twelve_key",
+              "keys": [
+                {"id":"symbols","label":"☆123","rect":{"x":0,"y":0.5,"w":0.2,"h":0.25},"role":"symbols","tap":{"type":"open_symbols"},"long_press":{"type":"open_emoji"},"flick":{"center":{"type":"open_symbols"},"left":{"type":"text","value":"★"},"up":{"type":"open_emoji"},"right":null,"down":null}}
+              ]
+            }
+        """.trimIndent()
+        val migratedCustom = ConversionStateParser.parseLayout(ConversionStateParser.migrate12KeyLayoutJson(customSymLayout))
+        assertEquals(null, migratedCustom.findKey("symbols")?.longPress)
+        assertEquals("★", migratedCustom.findKey("symbols")?.flick?.left?.value)
 
         val legacyDist = """
             {

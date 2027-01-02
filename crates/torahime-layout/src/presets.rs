@@ -19,7 +19,7 @@ fn flick_5(c: &str, l: &str, u: &str, ri: &str, d: &str) -> FlickMap {
 }
 
 /// Default Japanese 12-key Gboard-style layout:
-/// - `☆123` is full 1-cell width (0.20) with `long_press = OpenEmoji` (no split emoji key!).
+/// - `☆123` is full 1-cell width (0.20) opening the symbol palette on its last used tab (no long-press).
 /// - `🌐` is full 1-cell width (0.20) at bottom-left (`x=0.00, y=0.75, w=0.20, h=0.25`),
 ///   identical in position & shape to the QWERTY layout.
 /// - Empty flick directions (`や` left/right, `わ` down, `゛゜小` directions, etc.) stay `None`
@@ -96,7 +96,7 @@ pub fn default_12key_layout() -> KeyboardLayoutSpec {
                 down: Some(KeyAction::CursorDown),
             }),
         },
-        // Row 2: ☆123 is full 1-cell width (long-press opens Emoji panel!)
+        // Row 2: ☆123 is full 1-cell width (opens symbol palette on last used tab, no long-press)
         k(
             "symbols",
             0,
@@ -104,14 +104,8 @@ pub fn default_12key_layout() -> KeyboardLayoutSpec {
             "☆123",
             KeyRole::Symbols,
             KeyAction::OpenSymbols,
-            Some(KeyAction::OpenEmoji),
-            Some(FlickMap {
-                center: Some(KeyAction::OpenSymbols),
-                up: Some(KeyAction::OpenEmoji),
-                left: None,
-                right: None,
-                down: None,
-            }),
+            None,
+            None,
         ),
         k("ma", 1, 2, "ま", KeyRole::Character, KeyAction::Text("ま".into()), None, Some(flick_5("ま", "み", "む", "め", "も"))),
         // や: default left/right are （ and ） (still user-customizable in flick slot editor).
@@ -802,12 +796,8 @@ pub fn default_12key_en_layout() -> KeyboardLayoutSpec {
             None,
             KeyRole::Symbols,
             KeyAction::OpenSymbols,
-            Some(KeyAction::OpenEmoji),
-            Some(FlickMap {
-                center: Some(KeyAction::OpenSymbols),
-                up: Some(KeyAction::OpenEmoji),
-                ..Default::default()
-            }),
+            None,
+            None,
         ),
         k("pqrs", 1, 2, "PQRS", Some("7"), KeyRole::Character, KeyAction::Text("p".into()), None, Some(fm_opt("p", Some("q"), Some("r"), Some("s"), Some("7")))),
         k("tuv", 2, 2, "TUV", Some("8"), KeyRole::Character, KeyAction::Text("t".into()), None, Some(fm_opt("t", Some("u"), Some("v"), None, Some("8")))),

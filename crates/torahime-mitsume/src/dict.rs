@@ -912,6 +912,14 @@ impl UserLexicon {
                     comment: comment.to_string(),
                     cost: 0,
                 });
+            } else if pos == "顔文字" && norm_r.is_empty() {
+                self.raw_entries.push(UserDictEntry {
+                    reading: String::new(),
+                    surface: surface.to_string(),
+                    pos: pos.to_string(),
+                    comment: comment.to_string(),
+                    cost: 0,
+                });
             } else {
                 if norm_r.is_empty() || norm_r == "*" {
                     continue;

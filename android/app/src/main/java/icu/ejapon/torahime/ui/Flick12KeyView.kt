@@ -86,7 +86,7 @@ internal fun Canvas.drawAaToggleLabel(
  * Key invariants:
  * - Bottom-left `あa` sits at locked rect `(0.00..0.20, 0.75..1.00)` identically to `QwertyGlideView`.
  * - Tap `あa` toggles JP ↔ EN; long-press `あa` switches to QWERTY.
- * - `☆123` is full 1-cell width (20%): tap opens Symbols, long-press opens Emoji.
+ * - `☆123` is full 1-cell width (20%): tap opens the Symbol palette on the last opened tab (no long-press).
  * - All 20 keys deform smoothly with the calibrated Power-Voronoi convex hull (only `globe` label
  *   remains anchored/unrotated) and the unpressed board is cached in an offscreen `Bitmap`.
  */

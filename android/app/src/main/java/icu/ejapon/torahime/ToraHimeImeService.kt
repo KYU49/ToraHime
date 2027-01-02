@@ -33,6 +33,7 @@ import icu.ejapon.torahime.settings.DistortionProfileStore
 import icu.ejapon.torahime.settings.ModelManager
 import icu.ejapon.torahime.settings.PrefsStore
 import icu.ejapon.torahime.settings.SettingsActivity
+import icu.ejapon.torahime.settings.UserDictionaryCodec
 import icu.ejapon.torahime.ui.CandidatePopupWindow
 import icu.ejapon.torahime.ui.ClipboardPanelView
 import icu.ejapon.torahime.ui.DeleteSweepCalculator
@@ -358,6 +359,12 @@ class ToraHimeImeService : InputMethodService() {
         emojiSymbolPanel = EmojiSymbolPanelView(this).apply {
             frequentStore = FrequentSymbolStore(prefs)
             isIncognitoProvider = { prefs.incognitoMode }
+            setUserKaomoji(UserDictionaryCodec.extractKaomojiSurfaces(prefs.userDictTsv))
+            restoreSavedTab(prefs.lastSymbolTopTabId, prefs.lastSymbolSubTabId)
+            onTabChanged = { topId, subId ->
+                prefs.lastSymbolTopTabId = topId
+                prefs.lastSymbolSubTabId = subId
+            }
             onInsertText = { catId, txt ->
                 if (catId == "symbols" || catId == "numbers" || isComposingActive()) {
                     dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(txt) }, scheduleRefine = true)
@@ -415,6 +422,9 @@ class ToraHimeImeService : InputMethodService() {
         isPasswordField = QwertyLayoutComposer.isPasswordInputType(attribute?.inputType ?: 0)
         if (!restarting) {
             clearPostCommitUndo(clearNative = true)
+            if (::qwertyGlideView.isInitialized) {
+                qwertyGlideView.resetShiftState()
+            }
         }
         cancelComposingLocalAndNative(finishInInputConnection = false)
     }
@@ -429,6 +439,9 @@ class ToraHimeImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         isPasswordField = QwertyLayoutComposer.isPasswordInputType(info?.inputType ?: 0)
         reloadLayoutsFromPrefs()
+        if (::emojiSymbolPanel.isInitialized) {
+            emojiSymbolPanel.setUserKaomoji(UserDictionaryCodec.extractKaomojiSurfaces(prefs.userDictTsv))
+        }
         syncSurroundingContext()
         clipboardStore.syncFromSystemClipboard()
         val mode = prefs.engineMode
@@ -920,8 +933,14 @@ class ToraHimeImeService : InputMethodService() {
         emojiSymbolPanel.visibility =
             if (mode == PanelMode.SYMBOLS || mode == PanelMode.EMOJI) View.VISIBLE else View.GONE
         clipboardPanel.visibility = if (mode == PanelMode.CLIPBOARD) View.VISIBLE else View.GONE
-        if (mode == PanelMode.SYMBOLS) emojiSymbolPanel.showMode(false)
-        if (mode == PanelMode.EMOJI) emojiSymbolPanel.showMode(true)
+        if (mode == PanelMode.SYMBOLS || mode == PanelMode.EMOJI) {
+            emojiSymbolPanel.setUserKaomoji(UserDictionaryCodec.extractKaomojiSurfaces(prefs.userDictTsv))
+            if (mode == PanelMode.SYMBOLS) {
+                emojiSymbolPanel.openLastTab()
+            } else {
+                emojiSymbolPanel.openCategory("emoji")
+            }
+        }
         updateKeyboardHeight()
     }
 
@@ -1125,6 +1144,15 @@ class ToraHimeImeService : InputMethodService() {
                     return
                 }
                 dispatchCoalescedEdit({ ToraHimeNative.appendRomajiOnly(v) }, scheduleRefine = true)
+            }
+            "caps_alpha" -> {
+                val v = action.value.orEmpty()
+                if (v.isEmpty()) return
+                if (currentPanel == PanelMode.QWERTY && qwertyEnglishMode && !isComposingActive()) {
+                    commitDirectTracked(v)
+                } else {
+                    dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(v) }, scheduleRefine = true)
+                }
             }
             "modifier_cycle" -> {
                 dispatchCoalescedEdit({ ToraHimeNative.cycleModifierOnly() }, scheduleRefine = true)

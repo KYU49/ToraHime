@@ -29,6 +29,7 @@ object UserDictionaryCodec {
         var comment: String
     ) {
         val isSuppression: Boolean get() = pos == "抑制単語"
+        val isKaomoji: Boolean get() = pos == "顔文字"
     }
 
     private val BCP47_LANG_RE = Regex("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$")
@@ -124,7 +125,7 @@ object UserDictionaryCodec {
             if (cols.size < 2) return gboard
             val reading = cols[0].trim()
             val surface = cols[1].trim()
-            if (reading.isEmpty() || surface.isEmpty()) return gboard
+            if (surface.isEmpty()) return gboard
 
             val col2 = cols.getOrNull(2)?.trim().orEmpty()
             val looksLikeGboardLang = gboard || (cols.size >= 4 && BCP47_LANG_RE.matches(col2))
@@ -137,6 +138,7 @@ object UserDictionaryCodec {
                 pos = col2.ifEmpty { "名詞" }
                 comment = cols.getOrNull(3)?.trim().orEmpty()
             }
+            if (reading.isEmpty() && pos != "顔文字" && pos != "抑制単語") return gboard
             out(reading, surface, pos, comment)
         } else {
             val m = SKK_LINE_RE.matchEntire(trimmed) ?: return gboard
@@ -358,6 +360,15 @@ object UserDictionaryCodec {
             }
         }
         return ArrayList(seen.values)
+    }
+
+    fun extractKaomojiSurfaces(tsv: String): List<String> {
+        if (tsv.isBlank()) return emptyList()
+        return parseDictionaryText(tsv)
+            .filter { it.isKaomoji && it.surface.isNotEmpty() }
+            .map { it.surface }
+            .distinct()
+            .toList()
     }
 
     fun decodeText(bytes: ByteArray): String {

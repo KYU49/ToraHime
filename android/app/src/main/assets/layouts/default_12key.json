@@ -365,20 +365,8 @@
       "tap": {
         "type": "open_symbols"
       },
-      "long_press": {
-        "type": "open_emoji"
-      },
-      "flick": {
-        "center": {
-          "type": "open_symbols"
-        },
-        "left": null,
-        "up": {
-          "type": "open_emoji"
-        },
-        "right": null,
-        "down": null
-      }
+      "long_press": null,
+      "flick": null
     },
     {
       "id": "ma",

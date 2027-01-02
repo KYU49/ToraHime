@@ -214,13 +214,15 @@ mod tests {
             assert_eq!(lay.find_key("globe").unwrap().label, "あa");
             assert_eq!(l12.find_key("enter").unwrap().rect, lay.find_key("enter").unwrap().rect);
         }
-        // Verify ☆123 is full 1-cell width (0.20) with Emoji on long-press.
+        // Verify ☆123 is full 1-cell width (0.20) with no long-press or flick action.
         let sym = l12.find_key("symbols").unwrap();
         assert!((sym.rect.w - 0.20).abs() < 1e-6);
-        assert_eq!(sym.long_press, Some(KeyAction::OpenEmoji));
+        assert!(sym.long_press.is_none());
+        assert!(sym.flick.is_none());
         let sym_en = l12_en.find_key("symbols").unwrap();
         assert!((sym_en.rect.w - 0.20).abs() < 1e-6);
-        assert_eq!(sym_en.long_press, Some(KeyAction::OpenEmoji));
+        assert!(sym_en.long_press.is_none());
+        assert!(sym_en.flick.is_none());
     }
 
     #[test]

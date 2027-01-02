@@ -160,4 +160,30 @@ class QwertyLayoutComposerTest {
         assertTrue(QwertyLayoutComposer.shouldShowNumberRow(QwertyNumberRowMode.PASSWORD_ONLY, isPasswordField = true))
         assertFalse(QwertyLayoutComposer.shouldShowNumberRow(QwertyNumberRowMode.PASSWORD_ONLY, isPasswordField = false))
     }
+
+    @Test
+    fun shiftStateTransitionsSupportOneShotAndCapsLock() {
+        val off = icu.ejapon.torahime.ui.QwertyShiftState.OFF
+        val once = icu.ejapon.torahime.ui.QwertyShiftState.SHIFT_ONCE
+        val caps = icu.ejapon.torahime.ui.QwertyShiftState.CAPS_LOCK
+
+        assertFalse(off.isUppercaseLetters)
+        assertFalse(off.shiftsSymbols)
+        assertTrue(once.isUppercaseLetters)
+        assertTrue(once.shiftsSymbols)
+        assertTrue(caps.isUppercaseLetters)
+        assertFalse(caps.shiftsSymbols)
+
+        assertEquals(once, off.onTap())
+        assertEquals(off, once.onTap())
+        assertEquals(off, caps.onTap())
+
+        assertEquals(caps, off.onLongPress())
+        assertEquals(caps, once.onLongPress())
+        assertEquals(off, caps.onLongPress())
+
+        assertEquals(off, off.onKeyConsumed())
+        assertEquals(off, once.onKeyConsumed())
+        assertEquals(caps, caps.onKeyConsumed())
+    }
 }

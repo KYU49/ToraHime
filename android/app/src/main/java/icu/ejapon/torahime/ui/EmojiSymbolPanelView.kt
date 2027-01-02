@@ -24,6 +24,7 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
     var onInsertText: ((catId: String, text: String) -> Unit)? = null
     var onBackspace: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
+    var onTabChanged: ((topId: String, subId: String) -> Unit)? = null
     var frequentStore: FrequentSymbolStore? = null
     var isIncognitoProvider: () -> Boolean = { false }
 
@@ -34,8 +35,11 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
     private val grid: GridLayout
     private val mainScroll: ScrollView
 
+    private var activeCategories: List<SymbolCatalog.TopCategory> = SymbolCatalog.categories
     private var currentTopIdx = 0
     private var currentSubIdx = 0
+    private var currentTopId: String = SymbolCatalog.categories.first().id
+    private var currentSubId: String = SymbolCatalog.categories.first().subCategories.first().id
 
     private val handler = Handler(Looper.getMainLooper())
     private val repeatDelRunnable = object : Runnable {
@@ -64,6 +68,10 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
             val tv = makeTab(cat.label) {
                 currentTopIdx = idx
                 currentSubIdx = 0
+                val topCat = activeCategories.getOrElse(currentTopIdx) { activeCategories.first() }
+                currentTopId = topCat.id
+                currentSubId = topCat.subCategories.firstOrNull()?.id.orEmpty()
+                onTabChanged?.invoke(currentTopId, currentSubId)
                 render()
             }
             topTabViews[cat.id] = tv
@@ -139,25 +147,67 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
         super.onDetachedFromWindow()
     }
 
-    fun showMode(emoji: Boolean) {
-        currentTopIdx = if (emoji) {
-            SymbolCatalog.categories.indexOfFirst { it.id == "emoji" }.coerceAtLeast(0)
-        } else {
-            0
+    fun setUserKaomoji(items: List<String>) {
+        val nextCats = SymbolCatalog.resolveCategories(items)
+        val changed = nextCats != activeCategories
+        activeCategories = nextCats
+        val (ti, si) = SymbolCatalog.resolveTabSelection(activeCategories, currentTopId, currentSubId)
+        currentTopIdx = ti
+        currentSubIdx = si
+        val topCat = activeCategories[currentTopIdx]
+        currentTopId = topCat.id
+        currentSubId = topCat.subCategories.getOrElse(currentSubIdx) { topCat.subCategories.first() }.id
+        if (changed && visibility == VISIBLE) {
+            render()
         }
-        currentSubIdx = 0
+    }
+
+    fun restoreSavedTab(topId: String, subId: String) {
+        currentTopId = topId
+        currentSubId = subId
+        val (ti, si) = SymbolCatalog.resolveTabSelection(activeCategories, currentTopId, currentSubId)
+        currentTopIdx = ti
+        currentSubIdx = si
+        val topCat = activeCategories[currentTopIdx]
+        currentTopId = topCat.id
+        currentSubId = topCat.subCategories.getOrElse(currentSubIdx) { topCat.subCategories.first() }.id
+        render()
+    }
+
+    fun openLastTab() {
+        val (ti, si) = SymbolCatalog.resolveTabSelection(activeCategories, currentTopId, currentSubId)
+        currentTopIdx = ti
+        currentSubIdx = si
+        val topCat = activeCategories[currentTopIdx]
+        currentTopId = topCat.id
+        currentSubId = topCat.subCategories.getOrElse(currentSubIdx) { topCat.subCategories.first() }.id
+        render()
+    }
+
+    fun openCategory(topId: String) {
+        currentTopId = topId
+        currentSubId = ""
+        val (ti, si) = SymbolCatalog.resolveTabSelection(activeCategories, currentTopId, currentSubId)
+        currentTopIdx = ti
+        currentSubIdx = si
+        val topCat = activeCategories[currentTopIdx]
+        currentTopId = topCat.id
+        currentSubId = topCat.subCategories.getOrElse(currentSubIdx) { topCat.subCategories.first() }.id
+        onTabChanged?.invoke(currentTopId, currentSubId)
         render()
     }
 
     private fun handlePick(catId: String, item: String) {
         frequentStore?.recordUse(catId, item, isIncognitoProvider())
         onInsertText?.invoke(catId, item)
-        refreshFrequentBar(SymbolCatalog.categories[currentTopIdx])
+        refreshFrequentBar(activeCategories[currentTopIdx])
     }
 
     private fun render() {
-        val topCat = SymbolCatalog.categories[currentTopIdx]
+        val topCat = activeCategories.getOrElse(currentTopIdx) { activeCategories.first() }
         val subCat = topCat.subCategories.getOrElse(currentSubIdx) { topCat.subCategories.first() }
+        currentTopId = topCat.id
+        currentSubId = subCat.id
 
         val accentBg = ContextCompat.getColor(context, R.color.th_key_accent_bg)
         val accentFg = ContextCompat.getColor(context, R.color.th_key_accent_fg)
@@ -165,7 +215,7 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
         val subFg = ContextCompat.getColor(context, R.color.th_key_sub)
         val keyBg = ContextCompat.getColor(context, R.color.th_key_bg)
 
-        for (cat in SymbolCatalog.categories) {
+        for (cat in activeCategories) {
             val tv = topTabViews[cat.id] ?: continue
             val sel = cat.id == topCat.id
             tv.background = if (sel) RoundedPillDrawable(accentBg, dp(8).toFloat()) else null
@@ -186,6 +236,8 @@ class EmojiSymbolPanelView(context: Context) : LinearLayout(context) {
                 setPadding(dp(10), dp(3), dp(10), dp(3))
                 setOnClickListener {
                     currentSubIdx = si
+                    currentSubId = sc.id
+                    onTabChanged?.invoke(currentTopId, currentSubId)
                     render()
                 }
             }

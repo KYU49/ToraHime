@@ -69,7 +69,7 @@ class QwertyGlideView(context: Context) : View(context) {
     private var keysDirty: Boolean = true
     private var symbolPage: Int = 0 // 0 = QWERTY, 1 = symbol screen
     private var symShiftActive: Boolean = false
-    private var shiftActive = false
+    private var shiftState: QwertyShiftState = QwertyShiftState.OFF
     private var activeKey: KeySpec? = null
     private var longPressFired = false
     private var isRepeatingBackspace = false
@@ -92,10 +92,19 @@ class QwertyGlideView(context: Context) : View(context) {
         if (!isGliding) {
             longPressFired = true
             onLongPressAction?.invoke(lp)
-            if (symbolPage == 0 && shiftActive && k.role == KeyRole.CHARACTER) {
-                shiftActive = false
+            if (symbolPage == 0 && shiftState == QwertyShiftState.SHIFT_ONCE && k.role == KeyRole.CHARACTER) {
+                shiftState = shiftState.onKeyConsumed()
                 keysDirty = true
             }
+            invalidate()
+        }
+    }
+    private val shiftLongPressRunnable = Runnable {
+        if (symbolPage == 0 && activeKey?.tap?.type == "shift" && !isGliding) {
+            longPressFired = true
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            shiftState = shiftState.onLongPress()
+            keysDirty = true
             invalidate()
         }
     }
@@ -177,6 +186,21 @@ class QwertyGlideView(context: Context) : View(context) {
         }
     }
 
+    fun resetShiftState() {
+        if (shiftState != QwertyShiftState.OFF) {
+            shiftState = QwertyShiftState.OFF
+            keysDirty = true
+            invalidate()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        handler.removeCallbacks(longPressRunnable)
+        handler.removeCallbacks(shiftLongPressRunnable)
+        handler.removeCallbacks(repeatBackspaceRunnable)
+        super.onDetachedFromWindow()
+    }
+
     private fun activeKeys(spec: KeyboardLayoutSpec): List<KeySpec> {
         if (keysDirty) {
             cachedKeys = if (symbolPage == 1) {
@@ -185,7 +209,7 @@ class QwertyGlideView(context: Context) : View(context) {
                 QwertyLayoutComposer.composeMainKeys(
                     base = spec,
                     style = symbolStyle,
-                    shiftActive = shiftActive,
+                    shiftActive = shiftState.shiftsSymbols,
                     showNumberRow = showNumberRow,
                     preserveCustomLongPress = preserveCustomLongPress
                 )
@@ -217,10 +241,11 @@ class QwertyGlideView(context: Context) : View(context) {
             )
             val isPressed = activeKey?.id == k.id && !isGliding
             val isSymShiftOn = symbolPage == 1 && k.tap.type == "sym_shift" && symShiftActive
+            val isShiftHighlighted = symbolPage == 0 && k.tap.type == "shift" && shiftState != QwertyShiftState.OFF
             val paint = when {
                 isPressed -> pressedPaint
                 k.role == KeyRole.PRIMARY_ACTION -> accentBgPaint
-                symbolPage == 0 && k.tap.type == "shift" && shiftActive -> accentBgPaint
+                isShiftHighlighted -> accentBgPaint
                 isSymShiftOn -> accentBgPaint
                 k.role == KeyRole.CHARACTER || k.role == KeyRole.SPACE -> keyBgPaint
                 else -> fnBgPaint
@@ -265,10 +290,10 @@ class QwertyGlideView(context: Context) : View(context) {
 
             val displayLabel = when {
                 symbolPage == 0 && isEnglishInputMode && k.role == KeyRole.SPACE -> "English"
-                symbolPage == 0 && shiftActive && k.tap.type == "romaji" && k.label.length == 1 -> k.label.uppercase()
+                symbolPage == 0 && shiftState.isUppercaseLetters && k.tap.type == "romaji" && k.label.length == 1 -> k.label.uppercase()
                 else -> k.label
             }
-            val tp = if (k.role == KeyRole.PRIMARY_ACTION || isSymShiftOn) accentLabelPaint else labelPaint
+            val tp = if (k.role == KeyRole.PRIMARY_ACTION || isSymShiftOn || isShiftHighlighted) accentLabelPaint else labelPaint
             tp.textSize = when {
                 k.role == KeyRole.SYMBOLS -> 13.5f * density
                 k.role == KeyRole.FUNCTION -> if (isNarrow) 12.5f * density else 13.5f * density
@@ -288,6 +313,19 @@ class QwertyGlideView(context: Context) : View(context) {
             }
             val fm = tp.fontMetrics
             canvas.drawText(displayLabel, r.centerX(), r.centerY() - (fm.ascent + fm.descent) * 0.5f + baselineNudge, tp)
+
+            if (symbolPage == 0 && k.tap.type == "shift" && shiftState == QwertyShiftState.CAPS_LOCK) {
+                val barW = 13f * density
+                val barH = 2.4f * density
+                val barY = r.centerY() + 10.5f * density
+                canvas.drawRect(
+                    r.centerX() - barW * 0.5f,
+                    barY - barH * 0.5f,
+                    r.centerX() + barW * 0.5f,
+                    barY + barH * 0.5f,
+                    accentLabelPaint
+                )
+            }
         }
 
         if (isGliding && trail.size >= 2) {
@@ -325,9 +363,12 @@ class QwertyGlideView(context: Context) : View(context) {
 
                 activeKey = keys.firstOrNull { it.rect.contains(nx, ny) }
                 handler.removeCallbacks(longPressRunnable)
+                handler.removeCallbacks(shiftLongPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
                 if (activeKey?.tap?.type == "backspace") {
                     handler.postDelayed(repeatBackspaceRunnable, 380L)
+                } else if (symbolPage == 0 && activeKey?.tap?.type == "shift") {
+                    handler.postDelayed(shiftLongPressRunnable, 380L)
                 } else if (activeKey?.longPress != null) {
                     handler.postDelayed(longPressRunnable, 380L)
                 }
@@ -350,6 +391,9 @@ class QwertyGlideView(context: Context) : View(context) {
                 }
                 val dxPx = event.x - downPxX
                 val dyPx = event.y - downPxY
+                if (activeKey?.tap?.type == "shift" && hypot(dxPx, dyPx) > 24f * density) {
+                    handler.removeCallbacks(shiftLongPressRunnable)
+                }
                 if (activeKey?.tap?.type == "backspace") {
                     val thresh = 16f * density
                     if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, thresh)) {
@@ -388,6 +432,7 @@ class QwertyGlideView(context: Context) : View(context) {
                 if (symbolPage == 0 && !isGliding && activeKey?.tap?.type == "romaji" && totalPathDist > 0.06f) {
                     isGliding = true
                     handler.removeCallbacks(longPressRunnable)
+                    handler.removeCallbacks(shiftLongPressRunnable)
                     handler.removeCallbacks(repeatBackspaceRunnable)
                 }
                 invalidate()
@@ -396,6 +441,7 @@ class QwertyGlideView(context: Context) : View(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
+                handler.removeCallbacks(shiftLongPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
                 isRepeatingBackspace = false
                 if (deleteSweepDir != null) {
@@ -421,9 +467,9 @@ class QwertyGlideView(context: Context) : View(context) {
                                 }
                             )
                         }
-                        val hadShift = shiftActive
-                        if (shiftActive) {
-                            shiftActive = false
+                        val hadShift = shiftState.isUppercaseLetters
+                        if (shiftState == QwertyShiftState.SHIFT_ONCE) {
+                            shiftState = shiftState.onKeyConsumed()
                             keysDirty = true
                         }
                         val cb = onGlidePointsWithShift
@@ -437,7 +483,7 @@ class QwertyGlideView(context: Context) : View(context) {
                         if (key != null) {
                             when (key.tap.type) {
                                 "shift" -> {
-                                    shiftActive = !shiftActive
+                                    shiftState = shiftState.onTap()
                                     keysDirty = true
                                 }
                                 "open_symbols" -> {
@@ -459,13 +505,16 @@ class QwertyGlideView(context: Context) : View(context) {
                                 }
                                 else -> {
                                     val act = when {
-                                        symbolPage == 0 && shiftActive && key.tap.type == "romaji" && key.tap.value != null -> {
-                                            shiftActive = false
+                                        symbolPage == 0 && shiftState == QwertyShiftState.CAPS_LOCK && key.tap.type == "romaji" && key.tap.value != null -> {
+                                            KeyAction("caps_alpha", key.tap.value.uppercase())
+                                        }
+                                        symbolPage == 0 && shiftState == QwertyShiftState.SHIFT_ONCE && key.tap.type == "romaji" && key.tap.value != null -> {
+                                            shiftState = QwertyShiftState.OFF
                                             keysDirty = true
                                             KeyAction("romaji", key.tap.value.uppercase())
                                         }
-                                        symbolPage == 0 && shiftActive && key.role == KeyRole.CHARACTER -> {
-                                            shiftActive = false
+                                        symbolPage == 0 && shiftState == QwertyShiftState.SHIFT_ONCE && key.role == KeyRole.CHARACTER -> {
+                                            shiftState = QwertyShiftState.OFF
                                             keysDirty = true
                                             key.tap
                                         }

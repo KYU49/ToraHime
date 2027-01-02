@@ -10,6 +10,8 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -108,7 +110,7 @@ class UserDictionaryActivity : AppCompatActivity() {
         root.addView(header)
 
         root.addView(TextView(this).apply {
-            text = "Mozc TSV・Gboard辞書（ZIP含む）・SKK形式に対応。品詞を「抑制単語」にすると誤変換候補を非表示にできます（読みを「*」にすると全読みで抑制）。"
+            text = "Mozc TSV・Gboard辞書（ZIP含む）・SKK形式に対応。品詞「顔文字」は記号パレットの顔文字欄に追加され、読みを空欄にすると変換辞書では無視されます。「抑制単語」は誤変換候補を非表示にできます（読み「*」で全読み抑制）。"
             textSize = 12f
             setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_sub))
             setPadding(dp(4), dp(2), dp(4), dp(10))
@@ -247,7 +249,12 @@ class UserDictionaryActivity : AppCompatActivity() {
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(ContextCompat.getColor(this@UserDictionaryActivity, R.color.th_key_fg))
             })
-            val subText = if (row.comment.isNotEmpty()) "${row.reading} ・ ${row.comment}" else row.reading
+            val readingLabel = when {
+                row.reading.isNotEmpty() -> row.reading
+                row.isSuppression -> "*"
+                else -> "(読みなし・顔文字欄のみ)"
+            }
+            val subText = if (row.comment.isNotEmpty()) "$readingLabel ・ ${row.comment}" else readingLabel
             textCol.addView(TextView(this).apply {
                 text = subText
                 textSize = 11.5f
@@ -282,7 +289,6 @@ class UserDictionaryActivity : AppCompatActivity() {
             setPadding(dp(18), dp(10), dp(18), dp(4))
         }
         val readingEdit = EditText(this).apply {
-            hint = "読み（抑制単語は * で全読み対象）"
             setText(existing?.reading.orEmpty())
             setSingleLine(true)
         }
@@ -291,15 +297,30 @@ class UserDictionaryActivity : AppCompatActivity() {
             setText(existing?.surface.orEmpty())
             setSingleLine(true)
         }
-        val posSpinner = Spinner(this).apply {
-            val allPos = if (existing != null && existing.pos !in posOptions) {
-                listOf(existing.pos) + posOptions
-            } else {
-                posOptions
+        val allPos = if (existing != null && existing.pos !in posOptions) {
+            listOf(existing.pos) + posOptions
+        } else {
+            posOptions
+        }
+        fun updateReadingHint(selectedPos: String) {
+            readingEdit.hint = when (selectedPos) {
+                "顔文字" -> "読み（任意・空欄なら顔文字欄のみに追加）"
+                "抑制単語" -> "読み（* で全読み対象）"
+                else -> "読み（ひらがな・カタカナ）"
             }
+        }
+        val posSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@UserDictionaryActivity, android.R.layout.simple_spinner_dropdown_item, allPos)
             val selIdx = allPos.indexOf(existing?.pos ?: "名詞").coerceAtLeast(0)
             setSelection(selIdx)
+            updateReadingHint(allPos[selIdx])
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    updateReadingHint(allPos.getOrElse(position) { "名詞" })
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
         }
         val commentEdit = EditText(this).apply {
             hint = "コメント（任意）"
@@ -319,8 +340,9 @@ class UserDictionaryActivity : AppCompatActivity() {
                 val s = surfaceEdit.text.toString().trim()
                 val p = posSpinner.selectedItem?.toString().orEmpty().ifEmpty { "名詞" }
                 val c = commentEdit.text.toString().trim()
-                if (r.isEmpty() || s.isEmpty()) {
-                    toast("読みと単語を入力してください")
+                val allowsEmptyReading = (p == "顔文字")
+                if (s.isEmpty() || (!allowsEmptyReading && r.isEmpty())) {
+                    toast(if (allowsEmptyReading) "顔文字（単語）を入力してください" else "読みと単語を入力してください")
                     return@setPositiveButton
                 }
                 if (editIndex != null && editIndex in entries.indices) {

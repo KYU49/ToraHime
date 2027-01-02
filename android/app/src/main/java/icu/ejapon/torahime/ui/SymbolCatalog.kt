@@ -159,8 +159,7 @@ object SymbolCatalog {
                         "4", "5", "6", "-",
                         "7", "8", "9", "*",
                         ".", "0", ",", "/",
-                        "=", "%", ":", "#",
-                        "１", "２", "３", "０"
+                        "=", "%", ":", "#"
                     )
                 ),
                 SubCategory(
@@ -428,4 +427,37 @@ object SymbolCatalog {
             )
         )
     )
+
+    const val USER_KAOMOJI_SUB_ID = "user_kaomoji"
+
+    fun resolveCategories(userKaomoji: List<String>): List<TopCategory> {
+        val cleaned = userKaomoji.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isEmpty()) return categories
+        return categories.map { cat ->
+            if (cat.id != "kaomoji") {
+                cat
+            } else {
+                val userSub = SubCategory(
+                    id = USER_KAOMOJI_SUB_ID,
+                    label = "ユーザー辞書",
+                    columns = 2,
+                    textSizeSp = 12f,
+                    items = cleaned
+                )
+                cat.copy(subCategories = listOf(userSub) + cat.subCategories)
+            }
+        }
+    }
+
+    fun resolveTabSelection(cats: List<TopCategory>, topId: String?, subId: String?): Pair<Int, Int> {
+        if (cats.isEmpty()) return 0 to 0
+        val topIdx = cats.indexOfFirst { it.id == topId }.let { if (it >= 0) it else 0 }
+        val subs = cats[topIdx].subCategories
+        val subIdx = if (!subId.isNullOrEmpty()) {
+            subs.indexOfFirst { it.id == subId }.let { if (it >= 0) it else 0 }
+        } else {
+            0
+        }
+        return topIdx to subIdx
+    }
 }

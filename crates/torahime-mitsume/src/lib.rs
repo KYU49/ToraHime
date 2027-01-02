@@ -821,4 +821,20 @@ mod tests {
         assert_eq!(cands[0].0, "括弧", "expected 括弧 first, got {cands:?}");
         assert!(cands.iter().any(|(s, _)| s == "（）"));
     }
+
+    #[test]
+    fn test_user_dict_reading_empty_kaomoji_preserved_and_ignored_for_conversion() {
+        let mut eng = MitsumeEngine::fallback_only();
+        let tsv = "\t( ˘ω˘ )\t顔文字\tねむい\nかお\t(・∀・)\t顔文字\n\t無視名詞\t名詞\n*\t(￣▽￣)\t顔文字\n";
+        let loaded = eng.user_lexicon.import_mozc_tsv(tsv);
+        assert_eq!(loaded, 2);
+        assert!(eng.user_lexicon.lookup("").is_empty());
+        assert!(eng.user_lexicon.lookup("かお").iter().any(|(s, _)| s == "(・∀・)"));
+
+        let exported = eng.user_lexicon.export_mozc_tsv();
+        assert!(exported.contains("\t( ˘ω˘ )\t顔文字\tねむい\n"), "exported={exported:?}");
+        assert!(exported.contains("かお\t(・∀・)\t顔文字\n"), "exported={exported:?}");
+        assert!(!exported.contains("無視名詞"), "exported={exported:?}");
+        assert!(!exported.contains("(￣▽￣)"), "exported={exported:?}");
+    }
 }

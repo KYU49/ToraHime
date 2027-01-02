@@ -80,5 +80,33 @@ class SymbolCatalogTest {
         assertEquals(EngineMode.TORAHIME_ENGINE_ONLY, EngineMode.fromWire("unknown"))
         assertEquals(EngineMode.TORAHIME_ENGINE_ONLY, EngineMode.fromWire("torahime_engine_only"))
     }
+
+    @Test
+    fun numpadRemovesFullWidthBottomRowAndSupportsUserKaomojiAndTabResolution() {
+        val numbers = SymbolCatalog.categories.first { it.id == "numbers" }
+        val numpad = numbers.subCategories.first { it.id == "numpad" }
+        assertEquals(20, numpad.items.size)
+        for (fw in listOf("１", "２", "３", "０")) {
+            assertFalse("unexpected full-width digit $fw in numpad", numpad.items.contains(fw))
+        }
+
+        // Empty user kaomoji keeps catalog unchanged.
+        assertEquals(SymbolCatalog.categories, SymbolCatalog.resolveCategories(emptyList()))
+
+        // Non-empty user kaomoji prepends user_kaomoji sub-tab while preserving all 38 custom_ten items.
+        val resolved = SymbolCatalog.resolveCategories(listOf(" ( ˘ω˘ ) ", "(・∀・)", "( ˘ω˘ )", ""))
+        val kaomoji = resolved.first { it.id == "kaomoji" }
+        assertEquals(SymbolCatalog.USER_KAOMOJI_SUB_ID, kaomoji.subCategories[0].id)
+        assertEquals("ユーザー辞書", kaomoji.subCategories[0].label)
+        assertEquals(listOf("( ˘ω˘ )", "(・∀・)"), kaomoji.subCategories[0].items)
+        assertEquals("custom_ten", kaomoji.subCategories[1].id)
+        assertEquals(38, kaomoji.subCategories[1].items.size)
+
+        // Tab selection resolves saved IDs and falls back cleanly when removed.
+        assertEquals(2 to 0, SymbolCatalog.resolveTabSelection(resolved, "kaomoji", SymbolCatalog.USER_KAOMOJI_SUB_ID))
+        assertEquals(2 to 1, SymbolCatalog.resolveTabSelection(resolved, "kaomoji", "custom_ten"))
+        assertEquals(2 to 0, SymbolCatalog.resolveTabSelection(SymbolCatalog.categories, "kaomoji", SymbolCatalog.USER_KAOMOJI_SUB_ID))
+        assertEquals(0 to 0, SymbolCatalog.resolveTabSelection(resolved, "nonexistent", "missing"))
+    }
 }
 

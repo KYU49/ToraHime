@@ -29,6 +29,31 @@ enum class QwertyNumberRowMode(val wireName: String, val displayLabel: String) {
     }
 }
 
+enum class QwertyShiftState {
+    OFF,
+    SHIFT_ONCE,
+    CAPS_LOCK;
+
+    val isUppercaseLetters: Boolean get() = this != OFF
+    val shiftsSymbols: Boolean get() = this == SHIFT_ONCE
+
+    fun onTap(): QwertyShiftState = when (this) {
+        OFF -> SHIFT_ONCE
+        SHIFT_ONCE -> OFF
+        CAPS_LOCK -> OFF
+    }
+
+    fun onLongPress(): QwertyShiftState = when (this) {
+        OFF, SHIFT_ONCE -> CAPS_LOCK
+        CAPS_LOCK -> OFF
+    }
+
+    fun onKeyConsumed(): QwertyShiftState = when (this) {
+        SHIFT_ONCE -> OFF
+        OFF, CAPS_LOCK -> this
+    }
+}
+
 /**
  * Pure-Kotlin QWERTY key composer (JVM-testable without Robolectric/Android Views).
  * Applies consistent symbol/long-press layouts (JIS/US/UK/Gboard) to both the main keyboard

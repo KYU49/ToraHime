@@ -151,6 +151,14 @@ class PrefsStore(private val context: Context) {
         get() = prefs.getString(KEY_FREQUENT_SYMBOLS_JSON, null)
         set(value) = prefs.edit().putString(KEY_FREQUENT_SYMBOLS_JSON, value).apply()
 
+    var lastSymbolTopTabId: String
+        get() = prefs.getString(KEY_LAST_SYMBOL_TOP_TAB, "symbols") ?: "symbols"
+        set(value) = prefs.edit().putString(KEY_LAST_SYMBOL_TOP_TAB, value).apply()
+
+    var lastSymbolSubTabId: String
+        get() = prefs.getString(KEY_LAST_SYMBOL_SUB_TAB, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_SYMBOL_SUB_TAB, value).apply()
+
     fun glideConfigJson(): String =
         """{"auto_space":$glideAutoSpace,"auto_capitalize_first":$glideAutoCapitalize,"backspace_delete_word":$glideBackspaceDeleteWord}"""
 
@@ -180,7 +188,7 @@ class PrefsStore(private val context: Context) {
     }
 
     companion object {
-        private const val CURRENT_MIGRATION_VER = 3
+        private const val CURRENT_MIGRATION_VER = 4
         private const val KEY_MIGRATION_VER = "prefs_migration_ver"
         private const val KEY_MODE = "engine_mode"
         private const val KEY_COMPOSING_SPACE_ACTION = "composing_space_action"
@@ -210,5 +218,7 @@ class PrefsStore(private val context: Context) {
         private const val KEY_SYMBOL_WIDTH_JSON = "symbol_width_config_json"
         private const val KEY_TYPO_PROFILE_JSON = "typo_profile_json"
         private const val KEY_FREQUENT_SYMBOLS_JSON = "frequent_symbols_json"
+        private const val KEY_LAST_SYMBOL_TOP_TAB = "last_symbol_top_tab_id"
+        private const val KEY_LAST_SYMBOL_SUB_TAB = "last_symbol_sub_tab_id"
     }
 }

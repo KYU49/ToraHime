@@ -208,6 +208,25 @@ object ConversionStateParser {
                             JSONObject().put("type", "custom_command").put("value", "switch_qwerty")
                         )
                     }
+                    "symbols" -> {
+                        if (k.optJSONObject("long_press")?.optString("type") == "open_emoji") {
+                            k.put("long_press", JSONObject.NULL)
+                        }
+                        val flick = k.optJSONObject("flick")
+                        if (flick != null) {
+                            val leftNull = flick.isNull("left") || flick.optJSONObject("left") == null
+                            val rightNull = flick.isNull("right") || flick.optJSONObject("right") == null
+                            val downNull = flick.isNull("down") || flick.optJSONObject("down") == null
+                            val upType = flick.optJSONObject("up")?.optString("type")
+                            val centerType = flick.optJSONObject("center")?.optString("type")
+                            if (leftNull && rightNull && downNull &&
+                                (upType == null || upType == "open_emoji") &&
+                                (centerType == null || centerType == "open_symbols")
+                            ) {
+                                k.put("flick", JSONObject.NULL)
+                            }
+                        }
+                    }
                 }
             }
             root.toString(2)
