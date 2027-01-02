@@ -177,7 +177,7 @@ class SettingsActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) })
 
-        card.addView(caption("操作のヒント：左下の「あa」タップで12キー日本語⇄英語、長押しでQWERTY。他のキーボードへは変換バーの「🌐」から切替できます。"))
+        card.addView(caption("操作のヒント：左下の「あa」タップで12キー日本語⇄英語、長押しでQWERTYに切替できます。"))
         parent.addView(card, cardLayoutParams())
     }
 
@@ -448,18 +448,25 @@ class SettingsActivity : AppCompatActivity() {
         val card = makeCard("3. 変換モード")
         val rg = RadioGroup(this)
         val current = prefs.engineMode
+        val idToMode = LinkedHashMap<Int, EngineMode>()
+        var initialId = -1
         for (mode in EngineMode.entries) {
+            val btnId = View.generateViewId()
+            idToMode[btnId] = mode
+            if (mode == current) initialId = btnId
             val rb = RadioButton(this).apply {
+                id = btnId
                 text = mode.displayLabel
-                isChecked = mode == current
-                setOnClickListener {
-                    prefs.engineMode = mode
-                    if (ToraHimeNative.ensureLoaded()) {
-                        ToraHimeNative.setMode(mode.wireName)
-                    }
-                }
             }
             rg.addView(rb)
+        }
+        if (initialId != -1) rg.check(initialId)
+        rg.setOnCheckedChangeListener { _, checkedId ->
+            val mode = idToMode[checkedId] ?: return@setOnCheckedChangeListener
+            prefs.engineMode = mode
+            if (ToraHimeNative.ensureLoaded()) {
+                ToraHimeNative.setMode(mode.wireName)
+            }
         }
         card.addView(rg)
         parent.addView(card, cardLayoutParams())
@@ -506,9 +513,21 @@ class SettingsActivity : AppCompatActivity() {
         })
         card.addView(menuRow(
             title = "フリックの歪み自動調整",
-            subtitle = "指定された文字を入力するだけで外枠の形と傾きを自動設定"
+            subtitle = "名前付きパターン管理・自動計測・元の測定値を上書きしない自動最適化"
         ) {
             startActivity(Intent(this, DistortionCalibratorActivity::class.java))
+        })
+        card.addView(menuRow(
+            title = "記号の半角・全角設定（Mozc形式）",
+            subtitle = "変換中・変換前・英語時ごとに全角/半角/記憶/そのままを細かく設定"
+        ) {
+            startActivity(Intent(this, SymbolWidthSettingsActivity::class.java))
+        })
+        card.addView(menuRow(
+            title = "ユーザー辞書（Mozc形式・抑制単語対応）",
+            subtitle = "単語の登録・TSV入出力・誤変換候補の抑制単語設定"
+        ) {
+            startActivity(Intent(this, UserDictionaryActivity::class.java))
         })
 
         parent.addView(card, cardLayoutParams())
@@ -557,18 +576,19 @@ class SettingsActivity : AppCompatActivity() {
             orientation = RadioGroup.HORIZONTAL
             setPadding(0, dp(6), 0, dp(4))
         }
+        val rbDurationId = View.generateViewId()
+        val rbCountId = View.generateViewId()
         val rbDuration = RadioButton(this).apply {
-            id = View.generateViewId()
+            id = rbDurationId
             text = "期間で保存"
-            isChecked = prefs.clipboardLimitMode == ClipboardLimitMode.DURATION
         }
         val rbCount = RadioButton(this).apply {
-            id = View.generateViewId()
+            id = rbCountId
             text = "個数で制限"
-            isChecked = prefs.clipboardLimitMode == ClipboardLimitMode.COUNT
         }
         modeGroup.addView(rbDuration, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         modeGroup.addView(rbCount, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modeGroup.check(if (prefs.clipboardLimitMode == ClipboardLimitMode.DURATION) rbDurationId else rbCountId)
         card.addView(modeGroup)
 
         val durLabels = listOf("1時間", "24時間", "7日間", "30日間")
@@ -627,13 +647,10 @@ class SettingsActivity : AppCompatActivity() {
         }
         syncModeVisibility(prefs.clipboardLimitMode)
 
-        rbDuration.setOnClickListener {
-            prefs.clipboardLimitMode = ClipboardLimitMode.DURATION
-            syncModeVisibility(ClipboardLimitMode.DURATION)
-        }
-        rbCount.setOnClickListener {
-            prefs.clipboardLimitMode = ClipboardLimitMode.COUNT
-            syncModeVisibility(ClipboardLimitMode.COUNT)
+        modeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val mode = if (checkedId == rbDurationId) ClipboardLimitMode.DURATION else ClipboardLimitMode.COUNT
+            prefs.clipboardLimitMode = mode
+            syncModeVisibility(mode)
         }
 
         card.addView(caption("📌 ピン留めした項目は期間・個数制限の対象外となり長期保存されます。機密指定されたコピーやシークレットモード中は自動保存されません。"))

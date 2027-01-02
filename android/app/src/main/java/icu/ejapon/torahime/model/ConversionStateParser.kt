@@ -200,6 +200,14 @@ object ConversionStateParser {
                             flick.put("right", JSONObject().put("type", "text").put("value", "）"))
                         }
                     }
+                    "globe" -> {
+                        k.put("label", "あa")
+                        k.put("tap", JSONObject().put("type", "globe_switch"))
+                        k.put(
+                            "long_press",
+                            JSONObject().put("type", "custom_command").put("value", "switch_qwerty")
+                        )
+                    }
                 }
             }
             root.toString(2)

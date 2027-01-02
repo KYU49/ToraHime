@@ -429,16 +429,12 @@ pub fn lexicon_kbest(
     let phi: Vec<f32> = edges
         .iter()
         .map(|e| {
-            let raw_cost = if e.mozc_cost >= 0 {
-                e.mozc_cost
-            } else if e.sudachi_cost >= 0 {
-                e.sudachi_cost + 500
-            } else {
-                9000
-            };
-            let span_bonus = (e.end - e.start) as f32 * 1.4;
+            let mut raw_cost = crate::lattice::effective_lexicon_cost(e);
+            if !e.is_user && (e.end - e.start) == 1 && (e.kinds & crate::lattice::KIND_PASS) == 0 {
+                raw_cost = raw_cost.max(3500);
+            }
             let user_bonus = if e.is_user { 4.0 } else { 0.0 };
-            -(raw_cost as f32) / 1000.0 + span_bonus + user_bonus
+            -(raw_cost as f32) / 1000.0 - 3.8 + user_bonus
         })
         .collect();
     let res = kbest_paths(&phi, &[], &[], 0, &[], &[], &starts, &ends, n, k, constraints);
@@ -469,13 +465,7 @@ pub fn span_candidates(edges: &[Edge], phi: Option<&[f32]>, start: usize, end: u
             let s = if let Some(p) = phi {
                 p[i]
             } else {
-                let c = if e.mozc_cost >= 0 {
-                    e.mozc_cost
-                } else if e.sudachi_cost >= 0 {
-                    e.sudachi_cost + 500
-                } else {
-                    9000
-                };
+                let c = crate::lattice::effective_lexicon_cost(e);
                 -(c as f32) / 1000.0 + if e.is_user { 4.0 } else { 0.0 }
             };
             best.entry(e.surface.as_str())

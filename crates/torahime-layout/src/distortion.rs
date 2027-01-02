@@ -37,12 +37,24 @@ impl Default for KeyDistortion {
     }
 }
 
+/// Bounded online adaptation delta layered on top of a calibrated baseline `KeyDistortion`.
+/// Ensures gradual learning NEVER overwrites the user's original calibration (`per_key`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyDistortionDelta {
+    pub center_offset: [f32; 2],
+    pub rotation_rad: f32,
+    pub deadzone_delta: f32,
+    pub sample_count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DistortionProfile {
     pub layout_id: String,
     pub adaptive_enabled: bool,
     pub learning_rate: f32,
     pub per_key: FxHashMap<String, KeyDistortion>,
+    #[serde(default)]
+    pub adaptive_delta: FxHashMap<String, KeyDistortionDelta>,
 }
 
 impl DistortionProfile {
@@ -52,6 +64,7 @@ impl DistortionProfile {
             adaptive_enabled: true,
             learning_rate: 0.08,
             per_key: FxHashMap::default(),
+            adaptive_delta: FxHashMap::default(),
         }
     }
 
@@ -63,8 +76,21 @@ impl DistortionProfile {
         serde_json::to_string_pretty(self)
     }
 
+    /// Returns the baseline calibrated distortion (without online adaptive delta).
     pub fn get_or_default(&self, key_id: &str) -> KeyDistortion {
         self.per_key.get(key_id).cloned().unwrap_or_default()
+    }
+
+    /// Returns the combined effective distortion: calibrated baseline `per_key` + bounded `adaptive_delta`.
+    pub fn effective_key(&self, key_id: &str) -> KeyDistortion {
+        let mut base = self.get_or_default(key_id);
+        if let Some(delta) = self.adaptive_delta.get(key_id) {
+            base.center_offset[0] = (base.center_offset[0] + delta.center_offset[0]).clamp(-0.08, 0.08);
+            base.center_offset[1] = (base.center_offset[1] + delta.center_offset[1]).clamp(-0.08, 0.08);
+            base.rotation_rad = (base.rotation_rad + delta.rotation_rad).clamp(-0.6, 0.6);
+            base.deadzone_radius = (base.deadzone_radius + delta.deadzone_delta).clamp(0.015, 0.12);
+        }
+        base
     }
 
     pub fn set_key(&mut self, key_id: &str, mut d: KeyDistortion) {
@@ -78,8 +104,14 @@ impl DistortionProfile {
         self.per_key.insert(key_id.to_string(), d);
     }
 
+    /// Resets ONLY the learned online adaptive overlay, keeping calibrated baseline `per_key` intact.
+    pub fn reset_adaptation(&mut self) {
+        self.adaptive_delta.clear();
+    }
+
     pub fn reset(&mut self) {
         self.per_key.clear();
+        self.adaptive_delta.clear();
     }
 
     /// Resolves normalized touch `(x, y)` to the closest key under warped Power-Voronoi + Mahalanobis distance.
@@ -88,8 +120,10 @@ impl DistortionProfile {
         let mut best_id: Option<&str> = None;
         let mut best_score = f32::INFINITY;
         for key in &layout.keys {
-            let d = self.per_key.get(&key.id);
-            let (cx, cy, sx, sy, rot, vw) = if let Some(kd) = d {
+            let has_override =
+                self.per_key.contains_key(&key.id) || self.adaptive_delta.contains_key(&key.id);
+            let (cx, cy, sx, sy, rot, vw) = if has_override {
+                let kd = self.effective_key(&key.id);
                 (
                     key.rect.cx() + kd.center_offset[0],
                     key.rect.cy() + kd.center_offset[1],
@@ -118,11 +152,9 @@ impl DistortionProfile {
     }
 
     /// Maps flick displacement `(dx, dy)` (in screen coords, +y down) to a `FlickDirection`
-    /// using the key's custom rotation angle, deadzone radius, and 4 skewed sector boundaries.
+    /// using the key's effective (baseline + adaptive delta) rotation angle, deadzone, and sector boundaries.
     pub fn resolve_flick_direction(&self, key_id: &str, dx: f32, dy: f32) -> FlickDirection {
-        let kd = self.per_key.get(key_id);
-        let default_kd = KeyDistortion::default();
-        let d = kd.unwrap_or(&default_kd);
+        let d = self.effective_key(key_id);
 
         let dist = (dx * dx + dy * dy).sqrt();
         if dist < d.deadzone_radius {
@@ -209,13 +241,14 @@ impl DistortionProfile {
             };
             // Smooth border points using Andrew's monotone chain 2D convex hull so key outlines are crisp and jitter-free.
             let hull = convex_hull_2d(border_pts);
+            let eff = self.effective_key(&key.id);
             polys.push(KeyPolygon {
                 key_id: key.id.clone(),
                 centroid,
                 bounds: [min_x, min_y, max_x, max_y],
                 vertices: hull,
-                flick_boundaries: self.get_or_default(&key.id).flick_boundaries,
-                rotation_rad: self.get_or_default(&key.id).rotation_rad,
+                flick_boundaries: eff.flick_boundaries,
+                rotation_rad: eff.rotation_rad,
             });
         }
         polys
@@ -387,7 +420,8 @@ impl DistortionProfile {
         prof
     }
 
-    /// Gently updates a key's center offset and flick twist angle from a confirmed (non-backspaced) stroke.
+    /// Gently updates ONLY the bounded `adaptive_delta` overlay from a confirmed (non-backspaced) stroke.
+    /// The user's saved baseline calibration (`per_key`) is NEVER overwritten.
     pub fn record_confirmed_stroke(
         &mut self,
         layout: &KeyboardLayoutSpec,
@@ -407,23 +441,29 @@ impl DistortionProfile {
         if !is_warped_keypad_key(key) {
             return;
         }
-        let lr = self.learning_rate.clamp(0.01, 0.25);
-        let mut d = self.get_or_default(key_id);
+        let base = self.get_or_default(key_id);
+        let lr = (self.learning_rate * 0.35).clamp(0.005, 0.05);
+        let delta = self.adaptive_delta.entry(key_id.to_string()).or_default();
+
         let target_ox = (touch_x - key.rect.cx()).clamp(-0.08, 0.08);
         let target_oy = (touch_y - key.rect.cy()).clamp(-0.08, 0.08);
-        d.center_offset[0] += lr * (target_ox - d.center_offset[0]);
-        d.center_offset[1] += lr * (target_oy - d.center_offset[1]);
+        let want_dx = target_ox - base.center_offset[0];
+        let want_dy = target_oy - base.center_offset[1];
+        delta.center_offset[0] = (delta.center_offset[0] + lr * (want_dx - delta.center_offset[0])).clamp(-0.025, 0.025);
+        delta.center_offset[1] = (delta.center_offset[1] + lr * (want_dy - delta.center_offset[1])).clamp(-0.025, 0.025);
 
         if let Some(exp_angle) = ideal_angle(flick_dir) {
-            if (dx * dx + dy * dy).sqrt() >= d.deadzone_radius * 1.1 {
+            if (dx * dx + dy * dy).sqrt() >= (base.deadzone_radius + delta.deadzone_delta).clamp(0.015, 0.12) * 1.1 {
                 let actual = dy.atan2(dx);
                 let diff = wrap_angle(actual - exp_angle);
                 if diff.abs() < 0.65 {
-                    d.rotation_rad = (d.rotation_rad + lr * 0.5 * (diff - d.rotation_rad)).clamp(-0.6, 0.6);
+                    let want_rot = diff - base.rotation_rad;
+                    delta.rotation_rad =
+                        (delta.rotation_rad + lr * 0.5 * (want_rot - delta.rotation_rad)).clamp(-0.18, 0.18);
                 }
             }
         }
-        self.set_key(key_id, d);
+        delta.sample_count = delta.sample_count.saturating_add(1);
     }
 }
 

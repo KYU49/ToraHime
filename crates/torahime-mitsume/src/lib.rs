@@ -17,8 +17,11 @@ use torahime_tensor::{SafetensorsFile, ScratchArena, TensorError, ThreadPool};
 pub use charlm::MitsumeCharLm;
 pub use config::{ModelConfig, Vocab};
 pub use crf::{kbest_paths, lexicon_kbest, marginals_with_temp, span_candidates, BoundaryConstraints};
-pub use dict::{builtin_fallback_dict, Dictionary, UserLexicon};
-pub use lattice::{build_lattice, ensure_merged_span_edges, hira_to_kata, kata_to_hira, Edge};
+pub use dict::{builtin_fallback_dict, Dictionary, UserDictEntry, UserLexicon};
+pub use lattice::{
+    build_lattice, effective_lexicon_cost, ensure_merged_span_edges, hira_to_kata, kata_to_hira,
+    Edge, KIND_PASS,
+};
 pub use pruner::MitsumePruner;
 
 #[derive(Debug, Error)]
@@ -237,6 +240,7 @@ impl MitsumeEngine {
             );
             let starts: Vec<u16> = edges.iter().map(|e| e.start).collect();
             let ends: Vec<u16> = edges.iter().map(|e| e.end).collect();
+            let raw_k = (top_k.max(1) * 3).clamp(10, 18);
             let k = kbest_paths(
                 &po.phi,
                 &po.left,
@@ -247,7 +251,7 @@ impl MitsumeEngine {
                 &starts,
                 &ends,
                 n,
-                top_k.max(1).min(8),
+                raw_k,
                 constraints,
             );
             let mut p = if k.is_empty() {
@@ -261,12 +265,28 @@ impl MitsumeEngine {
                     &starts,
                     &ends,
                     n,
-                    top_k.max(1).min(8),
+                    raw_k,
                     &BoundaryConstraints::default(),
                 )
             } else {
                 k
             };
+
+            // Deduplicate identical concatenated surface strings across segmentations before CharLM/Nagamochi.
+            {
+                let mut seen: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+                let mut deduped = Vec::with_capacity(top_k.max(1).min(8));
+                for item in p.into_iter() {
+                    let surf: String = item.1.iter().map(|&ei| edges[ei].surface.as_str()).collect();
+                    if seen.insert(surf) {
+                        deduped.push(item);
+                        if deduped.len() >= top_k.max(1).min(8) {
+                            break;
+                        }
+                    }
+                }
+                p = deduped;
+            }
 
             // Finalist CharLM reranking with left context KV cache + prefix-trie sharing + optional right context reverse scoring.
             if use_lm && p.len() > 1 {
@@ -344,15 +364,46 @@ impl MitsumeEngine {
     /// Lists ranked alternate candidates for a specific reading span `[start, end)`.
     pub fn candidates_for_span(&self, reading: &str, start: usize, end: usize) -> Vec<(String, f32)> {
         let (edges, _) = build_lattice(reading, &self.dict, &self.user_lexicon);
+        let span_len = end.saturating_sub(start);
+        let span_r: String = reading.chars().skip(start).take(span_len).collect();
         let mut cands = span_candidates(&edges, None, start, end);
 
-        // Include multi-morpheme combinations (e.g. `言っ+た`, `行っ+た` for `いった`) so merged spans
-        // aren't overshadowed by rare single-edge proper nouns like `一太`.
-        let span_len = end.saturating_sub(start);
+        // Cap POS-free multi-morpheme combinations below strong full-span Mozc words so entries
+        // like `括弧` and `心` are never buried behind spurious splits such as `買っこ` or `こ頃`.
+        let mut strong_full_scores: Vec<f32> = edges
+            .iter()
+            .filter(|e| {
+                e.start as usize == start
+                    && e.end as usize == end
+                    && !e.is_user
+                    && e.mozc_cost >= 0
+                    && e.mozc_cost <= 6000
+                    && ((e.kinds & KIND_PASS) == 0 || e.surface != span_r)
+            })
+            .map(|e| -(e.mozc_cost as f32) / 1000.0)
+            .collect();
+        strong_full_scores.sort_by(|a, b| b.total_cmp(a));
+        let multi_score_cap: Option<f32> = if !strong_full_scores.is_empty() {
+            let anchor_idx = strong_full_scores.len().min(3) - 1;
+            Some(strong_full_scores[anchor_idx] - 0.5)
+        } else {
+            None
+        };
+
+        // Include multi-morpheme combinations (e.g. `言っ+た`, `行っ+た` for `いった`) using
+        // additive cost + split penalty so garbage 1-char splits never bury real dictionary words.
         if span_len >= 2 {
             let sub_edges: Vec<Edge> = edges
                 .iter()
-                .filter(|e| e.start as usize >= start && e.end as usize <= end && (e.end - e.start) > 0)
+                .filter(|e| {
+                    e.start as usize >= start
+                        && e.end as usize <= end
+                        && (e.end - e.start) > 0
+                        && !(e.mozc_cost < 0
+                            && e.end - e.start == 1
+                            && !e.is_user
+                            && (e.kinds & KIND_PASS == 0))
+                })
                 .map(|e| {
                     let mut c = e.clone();
                     c.start -= start as u16;
@@ -361,25 +412,41 @@ impl MitsumeEngine {
                 })
                 .collect();
             let paths = lexicon_kbest(&sub_edges, span_len, 16, &BoundaryConstraints::default());
+            let mut added = 0usize;
+            let mut seen_multi: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
             for (_, path) in paths {
                 if path.len() < 2 {
                     continue;
                 }
+                if !path
+                    .iter()
+                    .any(|&ei| sub_edges[ei].end - sub_edges[ei].start >= 2)
+                {
+                    continue;
+                }
+                let has_user_edge = path.iter().any(|&ei| sub_edges[ei].is_user);
                 let mut surf = String::new();
                 let mut cost_sum = 0.0f32;
                 for &ei in &path {
                     let e = &sub_edges[ei];
                     surf.push_str(&e.surface);
-                    let ec = if e.mozc_cost >= 0 {
-                        e.mozc_cost
-                    } else if e.sudachi_cost >= 0 {
-                        e.sudachi_cost + 500
-                    } else {
-                        9000
-                    };
-                    cost_sum += -(ec as f32) / 1000.0;
+                    let mut ec = effective_lexicon_cost(e);
+                    if !e.is_user && (e.end - e.start) == 1 && (e.kinds & KIND_PASS) == 0 {
+                        ec = ec.max(3800);
+                    }
+                    cost_sum += -(ec as f32) / 1000.0 + if e.is_user { 4.0 } else { 0.0 };
                 }
-                let score = (cost_sum / path.len() as f32) - 0.08 * (path.len() - 1) as f32;
+                if self.user_lexicon.is_suppressed(&span_r, &surf) || !seen_multi.insert(surf.clone()) {
+                    continue;
+                }
+                let mut score = cost_sum - 2.0 * (path.len() - 1) as f32;
+                if !has_user_edge {
+                    if let Some(cap) = multi_score_cap {
+                        if score > cap {
+                            score = cap - 0.01 * added as f32;
+                        }
+                    }
+                }
                 if let Some(pos) = cands.iter().position(|(s, _)| s == &surf) {
                     if score > cands[pos].1 {
                         cands[pos].1 = score;
@@ -387,11 +454,14 @@ impl MitsumeEngine {
                 } else {
                     cands.push((surf, score));
                 }
+                added += 1;
+                if added >= 8 {
+                    break;
+                }
             }
             cands.sort_by(|a, b| b.1.total_cmp(&a.1));
         }
 
-        let span_r: String = reading.chars().skip(start).take(span_len).collect();
         let sym_list = symbols::lookup_symbol_candidates(&span_r);
         if !sym_list.is_empty() {
             if symbols::is_single_symbol_char(&span_r) {
@@ -399,7 +469,7 @@ impl MitsumeEngine {
                 let mut merged = Vec::with_capacity(1 + sym_list.len() + cands.len());
                 merged.push((span_r.clone(), 0.0));
                 for (i, &sym) in sym_list.iter().enumerate() {
-                    if sym != span_r {
+                    if sym != span_r && !self.user_lexicon.is_suppressed(&span_r, sym) {
                         merged.push((sym.to_string(), -0.1 - i as f32 * 0.01));
                     }
                 }
@@ -407,7 +477,7 @@ impl MitsumeEngine {
                 cands = merged;
             } else {
                 let is_bracket = symbols::is_bracket_reading(&span_r);
-                let keep_top: usize = if is_bracket { 3 } else { 4 };
+                let keep_top: usize = if is_bracket { 2 } else { 4 };
                 let top_anchor = cands
                     .get(keep_top.saturating_sub(1))
                     .or_else(|| cands.first())
@@ -418,6 +488,9 @@ impl MitsumeEngine {
                     top_anchor - 0.15
                 };
                 for (i, &sym) in sym_list.iter().enumerate() {
+                    if self.user_lexicon.is_suppressed(&span_r, sym) {
+                        continue;
+                    }
                     let target_score = base_score - i as f32 * 0.01;
                     if let Some(pos) = cands.iter().position(|(s, _)| s == sym) {
                         if cands[pos].1 < target_score {
@@ -430,11 +503,15 @@ impl MitsumeEngine {
                 cands.sort_by(|a, b| b.1.total_cmp(&a.1));
             }
         }
-        if !cands.iter().any(|(s, _)| s == &span_r) {
+        cands.retain(|(s, _)| !self.user_lexicon.is_suppressed(&span_r, s));
+        if !cands.iter().any(|(s, _)| s == &span_r) && !self.user_lexicon.is_suppressed(&span_r, &span_r) {
             cands.push((span_r.clone(), -5.0));
         }
         let kata = hira_to_kata(&span_r);
-        if kata != span_r && !cands.iter().any(|(s, _)| s == &kata) {
+        if kata != span_r
+            && !cands.iter().any(|(s, _)| s == &kata)
+            && !self.user_lexicon.is_suppressed(&span_r, &kata)
+        {
             cands.push((kata, -6.0));
         }
         cands
@@ -536,5 +613,43 @@ mod tests {
         let pos_iu = texts.iter().position(|&s| s == "言った").unwrap();
         let pos_iku = texts.iter().position(|&s| s == "行った").unwrap();
         assert!(pos_iu < 4 && pos_iku < 4, "expected 言った/行った in top 4: {texts:?}");
+    }
+
+    #[test]
+    fn test_mozc_user_dict_suppression_and_export() {
+        let mut eng = MitsumeEngine::fallback_only();
+        let tsv = "# comment line\nとらひめ\t寅姫IME\t固有名詞\tメイン\nきょう\t京\t抑制単語\t誤変換防止\n*\t辺境\t抑制単語\n";
+        let loaded = eng.user_lexicon.import_mozc_tsv(tsv);
+        assert_eq!(loaded, 3);
+        assert!(eng.user_lexicon.is_suppressed("きょう", "京"));
+        assert!(eng.user_lexicon.is_suppressed("へんかん", "辺境"));
+        assert!(!eng.user_lexicon.is_suppressed("きょう", "今日"));
+
+        let cands_kyou = eng.candidates_for_span("きょう", 0, 3);
+        assert!(cands_kyou.iter().any(|(s, _)| s == "今日"));
+        assert!(!cands_kyou.iter().any(|(s, _)| s == "京"), "京 should be suppressed: {cands_kyou:?}");
+
+        let cands_torahime = eng.candidates_for_span("とらひめ", 0, 4);
+        assert!(cands_torahime.iter().any(|(s, _)| s == "寅姫IME"));
+
+        let exported = eng.user_lexicon.export_mozc_tsv();
+        assert!(exported.contains("きょう\t京\t抑制単語\t誤変換防止"));
+        assert!(exported.contains("*\t辺境\t抑制単語"));
+    }
+
+    #[test]
+    fn test_candidates_for_span_prefers_full_mozc_word_over_sudachi_1char_splits() {
+        let mut eng = MitsumeEngine::fallback_only();
+        // Simulate Sudachi-only low-cost 1-char noise vs real Mozc full-span word.
+        let dict = Dictionary::build_simple(&[
+            ("かっこ", &[("括弧", 4800)]),
+            ("か", &[("か", 1000)]),
+            ("っ", &[("っ", 1000)]),
+            ("こ", &[("子", 3500)]),
+        ]);
+        eng.dict = dict;
+        let cands = eng.candidates_for_span("かっこ", 0, 3);
+        assert_eq!(cands[0].0, "括弧", "expected 括弧 first, got {cands:?}");
+        assert!(cands.iter().any(|(s, _)| s == "（）"));
     }
 }

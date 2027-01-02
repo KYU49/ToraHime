@@ -98,61 +98,75 @@ impl GlideDecoder {
         // Helper scoring how well an alphabetic word aligns monotonically with `pts`.
         let score_word = |word: &str, prior: f32| -> Option<f32> {
             let bytes = word.as_bytes();
-            if bytes.is_empty() {
+            let m = bytes.len();
+            let n = pts.len();
+            if m == 0 || n == 0 {
                 return None;
             }
             let first = self.key_pos(bytes[0] as char)?;
-            let last = self.key_pos(bytes[bytes.len() - 1] as char)?;
+            let last = self.key_pos(bytes[m - 1] as char)?;
             let d_start = sq_dist(start.x, start.y, first.0, first.1);
             let d_end = sq_dist(end.x, end.y, last.0, last.1);
             // Quick spatial reject for words starting/ending far from gesture endpoints.
             if d_start > 0.065 || d_end > 0.065 {
                 return None;
             }
+            let mut coords = Vec::with_capacity(m);
+            for &b in bytes {
+                coords.push(self.key_pos(b as char)?);
+            }
 
-            // Greedy monotonic alignment (DTW-lite) across resampled trajectory points.
-            let mut p_idx = 0usize;
-            let mut cost = 0.0f32;
-            let mut hit_count = 0usize;
-            for (ci, &b) in bytes.iter().enumerate() {
-                let Some((kx, ky)) = self.key_pos(b as char) else {
-                    return None;
-                };
-                let max_look = pts.len();
-                let target_pos = if bytes.len() > 1 {
-                    (ci * (pts.len() - 1)) / (bytes.len() - 1)
-                } else {
-                    0
-                };
-                let search_hi = (target_pos + 7).min(max_look);
-                let mut best_d = f32::INFINITY;
-                let mut best_p = p_idx;
-                let lo = p_idx.min(max_look - 1);
-                for p in lo..search_hi.max(lo + 1) {
-                    let dd = sq_dist(pts[p].x, pts[p].y, kx, ky);
-                    if dd < best_d {
-                        best_d = dd;
-                        best_p = p;
+            // Exact O(M * N) monotonic prefix-min DP aligning letter 0 -> pts[0] and letter M-1 -> pts[N-1].
+            const MAX_PTS: usize = 32;
+            debug_assert!(n <= MAX_PTS);
+            let mut dp_prev = [f32::INFINITY; MAX_PTS];
+            dp_prev[0] = d_start / sigma2;
+            let mut parent: Vec<[u8; MAX_PTS]> = vec![[0u8; MAX_PTS]; m];
+
+            for ci in 1..m {
+                let (kx, ky) = coords[ci];
+                let mut dp_curr = [f32::INFINITY; MAX_PTS];
+                let mut best_val = f32::INFINITY;
+                let mut best_prev_p = 0usize;
+                for p in 0..n {
+                    if dp_prev[p] < best_val {
+                        best_val = dp_prev[p];
+                        best_prev_p = p;
+                    }
+                    if best_val.is_finite() {
+                        dp_curr[p] = best_val + sq_dist(pts[p].x, pts[p].y, kx, ky) / sigma2;
+                        parent[ci][p] = best_prev_p as u8;
                     }
                 }
-                cost += best_d / sigma2;
-                p_idx = best_p;
-                if best_d < 0.015 {
+                dp_prev = dp_curr;
+            }
+
+            let cost = dp_prev[n - 1];
+            if !cost.is_finite() {
+                return None;
+            }
+            let mut hit_count = 0usize;
+            let mut cur = n - 1;
+            for ci in (0..m).rev() {
+                let (kx, ky) = coords[ci];
+                if sq_dist(pts[cur].x, pts[cur].y, kx, ky) < 0.015 {
                     hit_count += 1;
                 }
+                if ci > 0 {
+                    cur = parent[ci][cur] as usize;
+                }
             }
+
             // Length / coverage regularization so short words don't hijack long swipes.
             let traj_len = path_length(&pts);
             let mut word_len = 0.0f32;
-            for w in bytes.windows(2) {
-                if let (Some(a), Some(b)) = (self.key_pos(w[0] as char), self.key_pos(w[1] as char)) {
-                    word_len += sq_dist(a.0, a.1, b.0, b.1).sqrt();
-                }
+            for w in coords.windows(2) {
+                word_len += sq_dist(w[0].0, w[0].1, w[1].0, w[1].1).sqrt();
             }
             let len_penalty = (traj_len - word_len).abs() * 3.8;
             let endpoint_score = -(d_start + d_end) / end_bonus_sigma2;
-            let avg_align = -cost / (bytes.len() as f32);
-            let coverage_bonus = (hit_count as f32 / bytes.len() as f32) * 1.2;
+            let avg_align = -cost / (m as f32);
+            let coverage_bonus = (hit_count as f32 / m as f32) * 1.2;
             Some(avg_align + endpoint_score * 0.65 - len_penalty + coverage_bonus + prior)
         };
 
@@ -177,7 +191,7 @@ impl GlideDecoder {
             }
         }
 
-        // Also include an open-vocabulary corner-extracted romaji->kana hypothesis!
+        // Also include open-vocabulary corner-extracted romaji->kana and English hypotheses.
         let anchor_keys = extract_anchor_keys(self, &pts);
         if anchor_keys.len() >= 2 {
             let hira = crate::romaji_to_hiragana(&anchor_keys);
@@ -186,9 +200,21 @@ impl GlideDecoder {
             {
                 results.push(GlideCandidate {
                     text: hira,
-                    raw_keys: anchor_keys,
+                    raw_keys: anchor_keys.clone(),
                     lang: LanguageHint::JapaneseKana,
                     score: -2.2,
+                });
+            }
+            if anchor_keys.len() >= 3
+                && !results
+                    .iter()
+                    .any(|r| r.lang == LanguageHint::English && r.text == anchor_keys)
+            {
+                results.push(GlideCandidate {
+                    text: anchor_keys.clone(),
+                    raw_keys: anchor_keys,
+                    lang: LanguageHint::English,
+                    score: -2.5,
                 });
             }
         }
@@ -298,69 +324,81 @@ fn extract_anchor_keys(decoder: &GlideDecoder, pts: &[TouchPoint]) -> String {
 }
 
 fn builtin_english_vocab() -> Vec<(String, f32)> {
-    let words = [
-        ("hello", 0.5), ("world", 0.4), ("the", 0.6), ("this", 0.4), ("that", 0.4),
-        ("with", 0.4), ("from", 0.4), ("have", 0.4), ("good", 0.45), ("time", 0.4),
-        ("today", 0.45), ("tomorrow", 0.4), ("thanks", 0.45), ("thank", 0.4), ("please", 0.45),
-        ("sorry", 0.4), ("android", 0.45), ("windows", 0.45), ("rust", 0.4), ("github", 0.45),
-        ("google", 0.45), ("test", 0.4), ("code", 0.4), ("build", 0.4), ("app", 0.4),
-        ("keyboard", 0.45), ("glide", 0.4), ("input", 0.4), ("email", 0.4), ("meeting", 0.4),
-        ("tokyo", 0.4), ("japan", 0.4), ("open", 0.35), ("file", 0.35), ("work", 0.35),
-        ("home", 0.35), ("love", 0.35), ("music", 0.35), ("video", 0.35), ("photo", 0.35),
-        ("quick", 0.35), ("fast", 0.4), ("smart", 0.35), ("update", 0.35), ("settings", 0.35),
-    ];
-    words.iter().map(|&(w, p)| (w.to_string(), p)).collect()
+    crate::en_vocab::english_vocab()
 }
 
 fn builtin_japanese_romaji_vocab() -> Vec<(String, String, f32)> {
     let entries = [
-        ("konnitiha", "こんにちは", 0.55),
-        ("konnichiwa", "こんにちは", 0.55),
-        ("konbanha", "こんばんは", 0.5),
-        ("ohayou", "おはよう", 0.5),
-        ("arigatou", "ありがとう", 0.55),
-        ("gozaimasu", "ございます", 0.45),
-        ("kyou", "きょう", 0.5),
-        ("kyouha", "きょうは", 0.45),
-        ("ashita", "あした", 0.45),
-        ("asita", "あした", 0.45),
-        ("kinou", "きのう", 0.45),
-        ("nihongo", "にほんご", 0.55),
-        ("nihon", "にほん", 0.45),
-        ("tokyo", "とうきょう", 0.4),
-        ("toukyou", "とうきょう", 0.5),
-        ("kyouto", "きょうと", 0.5),
-        ("oosaka", "おおさか", 0.45),
-        ("tenki", "てんき", 0.5),
-        ("watasi", "わたし", 0.5),
-        ("watashi", "わたし", 0.5),
-        ("boku", "ぼく", 0.45),
-        ("desu", "です", 0.45),
-        ("masu", "ます", 0.45),
-        ("torahime", "とらひめ", 0.55),
-        ("henkan", "へんかん", 0.5),
-        ("nyuuryoku", "にゅうりょく", 0.5),
-        ("kaisyha", "かいしゃ", 0.3),
-        ("kaisya", "かいしゃ", 0.45),
-        ("kaisha", "かいしゃ", 0.45),
-        ("kaigi", "かいぎ", 0.45),
-        ("jikan", "じかん", 0.45),
-        ("zikan", "じかん", 0.45),
-        ("densya", "でんしゃ", 0.45),
-        ("densha", "でんしゃ", 0.45),
-        ("kuruma", "くるま", 0.45),
-        ("taberu", "たべる", 0.45),
-        ("miru", "みる", 0.45),
-        ("ringo", "りんご", 0.45),
-        ("mizu", "みず", 0.45),
-        ("sumaho", "すまほ", 0.45),
-        ("apuri", "あぷり", 0.45),
-        ("tesuto", "てすと", 0.45),
-        ("kanae", "かなえ", 0.45),
-        ("yume", "ゆめ", 0.45),
-        ("settei", "せってい", 0.45),
-        ("jisho", "じしょ", 0.45),
-        ("kanji", "かんじ", 0.45),
+        ("konnitiha", "こんにちは", 0.55), ("konnichiwa", "こんにちは", 0.55),
+        ("konbanha", "こんばんは", 0.5), ("konbanwa", "こんばんは", 0.5),
+        ("ohayou", "おはよう", 0.5), ("arigatou", "ありがとう", 0.55),
+        ("gozaimasu", "ございます", 0.45), ("sumimasen", "すみません", 0.5),
+        ("gomennasai", "ごめんなさい", 0.45), ("onegaisimasu", "おねがいします", 0.45),
+        ("onegaishimasu", "おねがいします", 0.45), ("yoroshiku", "よろしく", 0.45),
+        ("yorosiku", "よろしく", 0.45), ("otukaresama", "おつかれさま", 0.45),
+        ("otsukaresama", "おつかれさま", 0.45), ("ryoukai", "りょうかい", 0.45),
+        ("syouti", "しょうち", 0.4), ("shouchi", "しょうち", 0.4),
+        ("kyou", "きょう", 0.5), ("kyouha", "きょうは", 0.45),
+        ("ashita", "あした", 0.45), ("asita", "あした", 0.45),
+        ("kinou", "きのう", 0.45), ("ima", "いま", 0.45),
+        ("mainiti", "まいにち", 0.45), ("mainichi", "まいにち", 0.45),
+        ("nihongo", "にほんご", 0.55), ("nihon", "にほん", 0.45),
+        ("eigo", "えいご", 0.45), ("tokyo", "とうきょう", 0.4),
+        ("toukyou", "とうきょう", 0.5), ("kyouto", "きょうと", 0.5),
+        ("oosaka", "おおさか", 0.45), ("tenki", "てんき", 0.5),
+        ("watasi", "わたし", 0.5), ("watashi", "わたし", 0.5),
+        ("boku", "ぼく", 0.45), ("anata", "あなた", 0.45),
+        ("desu", "です", 0.45), ("masu", "ます", 0.45),
+        ("desita", "でした", 0.45), ("deshita", "でした", 0.45),
+        ("masita", "ました", 0.45), ("mashita", "ました", 0.45),
+        ("dakedo", "だけど", 0.4), ("dakara", "だから", 0.4),
+        ("torahime", "とらひめ", 0.55), ("henkan", "へんかん", 0.5),
+        ("nyuuryoku", "にゅうりょく", 0.5), ("kaisyha", "かいしゃ", 0.3),
+        ("kaisya", "かいしゃ", 0.45), ("kaisha", "かいしゃ", 0.45),
+        ("kaigi", "かいぎ", 0.45), ("shigoto", "しごと", 0.45),
+        ("sigoto", "しごと", 0.45), ("jikan", "じかん", 0.45),
+        ("zikan", "じかん", 0.45), ("yotei", "よてい", 0.45),
+        ("denwa", "でんわ", 0.45), ("meeru", "めーる", 0.45),
+        ("renraku", "れんらく", 0.45), ("kakunin", "かくにん", 0.45),
+        ("henji", "へんじ", 0.45), ("henzi", "へんじ", 0.45),
+        ("kotae", "こたえ", 0.45), ("situmon", "しつもん", 0.45),
+        ("shitsumon", "しつもん", 0.45), ("mondai", "もんだい", 0.45),
+        ("daijoubu", "だいじょうぶ", 0.5), ("daizyoubu", "だいじょうぶ", 0.5),
+        ("wakatta", "わかった", 0.45), ("wakarimasita", "わかりました", 0.45),
+        ("wakarimashita", "わかりました", 0.45), ("arimasu", "あります", 0.45),
+        ("arimasen", "ありません", 0.45), ("hontou", "ほんとう", 0.45),
+        ("tabun", "たぶん", 0.45), ("yappari", "やっぱり", 0.45),
+        ("chotto", "ちょっと", 0.45), ("tyotto", "ちょっと", 0.45),
+        ("densya", "でんしゃ", 0.45), ("densha", "でんしゃ", 0.45),
+        ("kuruma", "くるま", 0.45), ("eki", "えき", 0.4),
+        ("taberu", "たべる", 0.45), ("nomu", "のむ", 0.4),
+        ("miru", "みる", 0.45), ("kiku", "きく", 0.4),
+        ("kaku", "かく", 0.4), ("yomu", "よむ", 0.4),
+        ("iku", "いく", 0.4), ("kuru", "くる", 0.4),
+        ("kaeru", "かえる", 0.45), ("neru", "ねる", 0.4),
+        ("okiru", "おきる", 0.4), ("ringo", "りんご", 0.45),
+        ("mizu", "みず", 0.45), ("gohan", "ごはん", 0.45),
+        ("koohii", "こーひー", 0.4), ("sumaho", "すまほ", 0.45),
+        ("pasokon", "ぱそこん", 0.45), ("apuri", "あぷり", 0.45),
+        ("tesuto", "てすと", 0.45), ("kanae", "かなえ", 0.45),
+        ("yume", "ゆめ", 0.45), ("settei", "せってい", 0.45),
+        ("jisho", "じしょ", 0.45), ("zisyo", "じしょ", 0.45),
+        ("kanji", "かんじ", 0.45), ("kanzi", "かんじ", 0.45),
+        ("kakko", "かっこ", 0.45), ("kigou", "きごう", 0.45),
+        ("emoji", "えもじ", 0.45), ("tango", "たんご", 0.45),
+        ("bunpou", "ぶんぽう", 0.4), ("gakusei", "がくせい", 0.4),
+        ("sensei", "せんせい", 0.45), ("tomodati", "ともだち", 0.45),
+        ("tomodachi", "ともだち", 0.45), ("kazoku", "かぞく", 0.45),
+        ("namae", "なまえ", 0.45), ("basho", "ばしょ", 0.45),
+        ("basyo", "ばしょ", 0.45), ("okane", "おかね", 0.45),
+        ("kaimono", "かいもの", 0.45), ("ryokou", "りょこう", 0.45),
+        ("kirei", "きれい", 0.45), ("kawaii", "かわいい", 0.45),
+        ("oishii", "おいしい", 0.45), ("oisii", "おいしい", 0.45),
+        ("tanosii", "たのしい", 0.45), ("tanoshii", "たのしい", 0.45),
+        ("uresii", "うれしい", 0.45), ("ureshii", "うれしい", 0.45),
+        ("ittayo", "いったよ", 0.4), ("itta", "いった", 0.45),
+        ("denai", "でない", 0.45), ("kaketeru", "かけてる", 0.45),
+        ("mikokoro", "みこころ", 0.45),
     ];
     entries
         .iter()

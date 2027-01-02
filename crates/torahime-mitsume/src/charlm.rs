@@ -6,7 +6,7 @@ use torahime_tensor::{
     PackedWeight, SafetensorsFile, ThreadPool,
 };
 
-use crate::config::{CharLmConfig, Vocab, BOS, SEP};
+use crate::config::{CharLmConfig, Vocab, BOS, EOS, SEP};
 use crate::MitsumeError;
 
 #[derive(Default)]
@@ -366,6 +366,11 @@ impl MitsumeCharLm {
             self.step_token_into(tok, p_len + step, &mut k_work, &mut v_work, &mut sc, pool);
             prev_h.copy_from_slice(&sc.out_norm);
         }
+        // Score [EOS] at end of candidate (matching official mitsume-engine ExactForwardPlan).
+        gemv(&self.emb_head, &prev_h, &mut logits, pool);
+        let lse = logsumexp(&logits[..out_v]);
+        let eos_id = (EOS as usize).min(out_v - 1);
+        total_lp += logits[eos_id] - lse;
         total_lp
     }
 
@@ -404,6 +409,8 @@ impl MitsumeCharLm {
             for ch in surf.chars() {
                 cur = cur.children.entry(vocab.id(ch)).or_default();
             }
+            // EOS is always a leaf so walk_char_trie scores it without extra transformer steps.
+            cur = cur.children.entry(EOS).or_default();
             cur.leaf_indices.push(idx);
         }
         let mut scores = vec![0.0f32; surfaces.len()];

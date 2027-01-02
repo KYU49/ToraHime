@@ -245,4 +245,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_thread_pool_rapid_tiny_bursts() {
+        let pool = ThreadPool::new(4);
+        let mut buf = vec![0usize; 512];
+        for iter in 0..5000usize {
+            let len = 8 + (iter * 37) % 505; // 8..=512
+            let ptr = buf.as_mut_ptr() as usize;
+            pool.parallel_for(len, 8, |s, e| unsafe {
+                let sl = std::slice::from_raw_parts_mut((ptr as *mut usize).add(s), e - s);
+                for (i, v) in sl.iter_mut().enumerate() {
+                    *v = (s + i).wrapping_mul(31) ^ iter;
+                }
+            });
+            for i in 0..len {
+                assert_eq!(buf[i], i.wrapping_mul(31) ^ iter, "mismatch at iter={iter} len={len} i={i}");
+            }
+        }
+    }
 }

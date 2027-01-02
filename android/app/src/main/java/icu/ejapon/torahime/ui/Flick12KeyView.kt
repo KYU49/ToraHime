@@ -100,6 +100,7 @@ class Flick12KeyView(context: Context) : View(context) {
     var onDeleteSweepEnd: ((cancelled: Boolean) -> Unit)? = null
 
     var captureOnlyForCalibration: Boolean = false
+    var petalOverlay: FlickPetalOverlayView? = null
     var isEnglishMode: Boolean = false
         set(value) {
             if (field != value) {
@@ -122,6 +123,7 @@ class Flick12KeyView(context: Context) : View(context) {
     private val polygonById = HashMap<String, KeyPolygon>()
     private val polygonByOrder = ArrayList<KeyPolygon>()
     private var hasActiveDistortion: Boolean = false
+    private val viewLoc = IntArray(2)
 
     private var cachedBaseBitmap: Bitmap? = null
     private var baseDirty: Boolean = true
@@ -136,18 +138,24 @@ class Flick12KeyView(context: Context) : View(context) {
     private var lastTouchX = 0f
     private var longPressFired = false
     private var isRepeatingBackspace = false
+    private var isRepeatingCursor = false
     private var deleteSweepDir: DeleteSweepDirection? = null
     private var deleteSweepOriginX = 0f
     private var deleteSweepOriginY = 0f
     private var strokesSinceSave = 0
+
+    private fun isArrowKey(k: KeySpec?): Boolean =
+        k?.tap?.type == "cursor_left" || k?.tap?.type == "cursor_right"
 
     private val handler = Handler(Looper.getMainLooper())
     private val longPressRunnable = Runnable {
         if (captureOnlyForCalibration) return@Runnable
         val k = activeKey ?: return@Runnable
         val lp = k.longPress ?: return@Runnable
-        if (activeDir == FlickDirection.CENTER) {
+        if (activeDir == FlickDirection.CENTER || (k.flick == null && k.longPress != null)) {
             longPressFired = true
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            petalOverlay?.clear()
             onLongPressAction?.invoke(lp)
             invalidate()
         }
@@ -163,6 +171,24 @@ class Flick12KeyView(context: Context) : View(context) {
                     performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 }
                 onKeyAction?.invoke(KeyAction("backspace"))
+                handler.postDelayed(this, 65L)
+            }
+        }
+    }
+    private val repeatCursorRunnable = object : Runnable {
+        override fun run() {
+            if (captureOnlyForCalibration) return
+            val k = activeKey ?: return
+            if (isArrowKey(k)) {
+                if (!isRepeatingCursor) {
+                    isRepeatingCursor = true
+                    longPressFired = true
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                }
+                val act = k.flick?.get(activeDir) ?: k.tap
+                if (act.type != "none") {
+                    onKeyAction?.invoke(act)
+                }
                 handler.postDelayed(this, 65L)
             }
         }
@@ -299,6 +325,10 @@ class Flick12KeyView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        handler.removeCallbacks(longPressRunnable)
+        handler.removeCallbacks(repeatBackspaceRunnable)
+        handler.removeCallbacks(repeatCursorRunnable)
+        petalOverlay?.clear()
         recycleBaseBitmap()
         super.onDetachedFromWindow()
     }
@@ -416,9 +446,36 @@ class Flick12KeyView(context: Context) : View(context) {
                 subPaint
             )
         }
+        if (k.role == KeyRole.CHARACTER && k.label.length < 3) {
+            val leftHint = k.flick?.left?.let { sideHintLabel(it, k) }
+            val rightHint = k.flick?.right?.let { sideHintLabel(it, k) }
+            if (leftHint != null || rightHint != null) {
+                val sfm = subPaint.fontMetrics
+                val sideOffsetX = min(k.rect.w * w * 0.34f, 24f * density)
+                val sideY = cy - (sfm.ascent + sfm.descent) * 0.5f + yOffset
+                if (leftHint != null) {
+                    canvas.drawText(leftHint, cx - sideOffsetX, sideY, subPaint)
+                }
+                if (rightHint != null) {
+                    canvas.drawText(rightHint, cx + sideOffsetX, sideY, subPaint)
+                }
+            }
+        }
         if (rotDeg != 0f) {
             canvas.restore()
         }
+    }
+
+    private fun sideHintLabel(act: KeyAction, k: KeySpec): String? {
+        if (act.type != "text") return null
+        val v = act.value?.takeIf { it.isNotEmpty() } ?: return null
+        if (v == k.label || v == k.subLabel) return null
+        val isSymbolOrBracket = v.any { c ->
+            c !in '\u3041'..'\u309F' &&
+                c !in '\u30A1'..'\u30FA' &&
+                !c.isLetterOrDigit()
+        }
+        return if (isSymbolOrBracket) v.take(1) else null
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -447,11 +504,47 @@ class Flick12KeyView(context: Context) : View(context) {
             drawSingleKey(canvas, activeKeyIdx, ak, isPressed = true, w, h)
         }
 
-        // Draw 5-way Gboard flick flower popup around active key (rotated to match calibrated twist).
-        val fm = ak?.flick
-        if (ak != null && fm != null && !longPressFired && !captureOnlyForCalibration && ak.tap.type != "backspace") {
-            drawFlickPetalPopup(canvas, activeKeyIdx, ak, fm, w, h)
+        // Draw inline only when no full-IME overlay is attached (e.g. standalone preview).
+        if (petalOverlay == null) {
+            val fm = ak?.flick
+            if (ak != null && fm != null && (!longPressFired || isRepeatingCursor) && !captureOnlyForCalibration && ak.tap.type != "backspace") {
+                drawFlickPetalPopup(canvas, activeKeyIdx, ak, fm, w, h)
+            }
         }
+    }
+
+    private fun updatePetalOverlay() {
+        val overlay = petalOverlay ?: return
+        val spec = layoutSpec
+        val ak = activeKey
+        val fm = ak?.flick
+        if (spec == null || ak == null || fm == null || activeKeyIdx !in spec.keys.indices ||
+            captureOnlyForCalibration || ak.tap.type == "backspace" ||
+            (longPressFired && !isRepeatingCursor)
+        ) {
+            overlay.clear()
+            return
+        }
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val poly = if (showWarpedOverlay && ak.role != KeyRole.GLOBE) {
+            polygonById[ak.id] ?: polygonByOrder.getOrNull(activeKeyIdx)
+        } else null
+        val localCx = (poly?.centroid?.first ?: ak.rect.cx) * w
+        val localCy = (poly?.centroid?.second ?: ak.rect.cy) * h
+        val rotDeg = if (poly != null) Math.toDegrees(poly.rotationRad.toDouble()).toFloat() else 0f
+        getLocationOnScreen(viewLoc)
+        overlay.show(
+            FlickPetalOverlayView.PetalSpec(
+                anchorScreenX = viewLoc[0] + localCx,
+                anchorScreenY = viewLoc[1] + localCy,
+                keyWidthPx = ak.rect.w * w,
+                keyHeightPx = ak.rect.h * h,
+                flickMap = fm,
+                activeDir = activeDir,
+                rotationDeg = rotDeg
+            )
+        )
     }
 
     private fun drawFlickPetalPopup(
@@ -539,6 +632,7 @@ class Flick12KeyView(context: Context) : View(context) {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 longPressFired = false
                 isRepeatingBackspace = false
+                isRepeatingCursor = false
                 deleteSweepDir = null
                 downNormX = nx
                 downNormY = ny
@@ -566,13 +660,17 @@ class Flick12KeyView(context: Context) : View(context) {
 
                 handler.removeCallbacks(longPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
+                handler.removeCallbacks(repeatCursorRunnable)
                 if (!captureOnlyForCalibration) {
-                    if (key?.tap?.type == "backspace") {
+                    if (isArrowKey(key)) {
+                        handler.postDelayed(repeatCursorRunnable, 380L)
+                    } else if (key?.tap?.type == "backspace") {
                         handler.postDelayed(repeatBackspaceRunnable, 380L)
                     } else if (key?.longPress != null) {
                         handler.postDelayed(longPressRunnable, 380L)
                     }
                 }
+                updatePetalOverlay()
                 invalidate()
                 return true
             }
@@ -597,6 +695,7 @@ class Flick12KeyView(context: Context) : View(context) {
                     val thresh = 16f * density
                     if (DeleteSweepCalculator.isUpwardForwardDeleteGesture(dxPx, dyPx, thresh)) {
                         handler.removeCallbacks(repeatBackspaceRunnable)
+                        petalOverlay?.clear()
                         deleteSweepDir = DeleteSweepDirection.FORWARD
                         longPressFired = true
                         deleteSweepOriginX = event.x
@@ -607,6 +706,7 @@ class Flick12KeyView(context: Context) : View(context) {
                         return true
                     } else if (DeleteSweepCalculator.isLeftwardBackwardDeleteGesture(dxPx, dyPx, thresh)) {
                         handler.removeCallbacks(repeatBackspaceRunnable)
+                        petalOverlay?.clear()
                         deleteSweepDir = DeleteSweepDirection.BACKWARD
                         longPressFired = true
                         deleteSweepOriginX = event.x
@@ -618,6 +718,13 @@ class Flick12KeyView(context: Context) : View(context) {
                     } else if (hypot(dxPx, dyPx) > thresh) {
                         handler.removeCallbacks(repeatBackspaceRunnable)
                     }
+                }
+                if (key.flick == null && key.longPress != null) {
+                    activeDir = FlickDirection.CENTER
+                    if (hypot(dxPx, dyPx) > 24f * density) {
+                        handler.removeCallbacks(longPressRunnable)
+                    }
+                    return true
                 }
                 val dx = nx - downNormX
                 val dy = ny - downNormY
@@ -632,9 +739,15 @@ class Flick12KeyView(context: Context) : View(context) {
                 }
                 if (nextDir != activeDir) {
                     activeDir = nextDir
-                    if (nextDir != FlickDirection.CENTER) {
+                    if (isArrowKey(key)) {
+                        if (!isRepeatingCursor && nextDir != FlickDirection.CENTER && !captureOnlyForCalibration) {
+                            handler.removeCallbacks(repeatCursorRunnable)
+                            handler.postDelayed(repeatCursorRunnable, 260L)
+                        }
+                    } else if (nextDir != FlickDirection.CENTER) {
                         handler.removeCallbacks(longPressRunnable)
                     }
+                    updatePetalOverlay()
                     invalidate()
                 }
                 return true
@@ -643,7 +756,10 @@ class Flick12KeyView(context: Context) : View(context) {
                 parent?.requestDisallowInterceptTouchEvent(false)
                 handler.removeCallbacks(longPressRunnable)
                 handler.removeCallbacks(repeatBackspaceRunnable)
+                handler.removeCallbacks(repeatCursorRunnable)
                 isRepeatingBackspace = false
+                isRepeatingCursor = false
+                petalOverlay?.clear()
                 if (deleteSweepDir != null) {
                     deleteSweepDir = null
                     activeKey = null

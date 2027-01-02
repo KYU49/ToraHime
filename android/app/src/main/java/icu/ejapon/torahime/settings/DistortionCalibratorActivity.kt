@@ -1,15 +1,20 @@
 package icu.ejapon.torahime.settings
 
+import android.app.AlertDialog
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -29,10 +34,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Guided typing auto-calibrator for per-key 12-key flick distortion.
- * Prompts the user to type/flick specific characters (Full 46-char course by default),
- * rejects obviously wrong-key or wrong-direction swipes, fits Power-Voronoi + twist via Rust,
- * and previews the resulting warped outer borders & tilted character labels immediately.
+ * Guided typing auto-calibrator for per-key 12-key flick distortion:
+ * - Bottom-docked `capturePad` at exact full-width × 248dp matching the real IME position & size.
+ * - Multiple named profiles via `DistortionProfileStore` (create / rename / switch / delete).
+ * - Non-destructive online adaptation: `adaptive_delta` never overwrites baseline `per_key`, and
+ *   can be reset independently back to the measured baseline.
  */
 class DistortionCalibratorActivity : AppCompatActivity() {
 
@@ -44,15 +50,25 @@ class DistortionCalibratorActivity : AppCompatActivity() {
     )
 
     private lateinit var prefs: PrefsStore
+    private lateinit var profileStore: DistortionProfileStore
     private lateinit var layoutSpec: KeyboardLayoutSpec
+
+    private lateinit var modeToggleBtn: Button
+    private lateinit var profileSpinner: Spinner
+    private var suppressSpinnerCallback = false
+    private var profileList: List<NamedDistortionProfile> = emptyList()
+
+    private lateinit var calibrationSection: LinearLayout
+    private lateinit var previewSection: LinearLayout
+    private lateinit var bottomDock: LinearLayout
+
     private lateinit var promptCounter: TextView
     private lateinit var promptCharView: TextView
     private lateinit var promptHintView: TextView
     private lateinit var promptErrorView: TextView
     private lateinit var promptProgress: ProgressBar
-    private lateinit var captureCard: LinearLayout
     private lateinit var capturePad: Flick12KeyView
-    private lateinit var resultCard: LinearLayout
+
     private lateinit var resultSummary: TextView
     private lateinit var previewView: DistortionCalibratorView
     private lateinit var fineTuneBody: LinearLayout
@@ -63,6 +79,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
     private val quickCourse = "あいうえおかきくけこさしすせそやゆよわをんー"
     private val fullCourse = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんー"
     private var currentCourseChars: String = fullCourse
+    private var isCalibratingMode: Boolean = true
 
     private var prompts: List<PromptItem> = emptyList()
     private var promptIdx: Int = 0
@@ -71,17 +88,26 @@ class DistortionCalibratorActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = PrefsStore(this)
+        profileStore = DistortionProfileStore(prefs)
         ToraHimeNative.ensureLoaded()
         val j12 = prefs.load12KeyLayoutJson()
         layoutSpec = ConversionStateParser.parseLayout(j12)
         ToraHimeNative.setLayoutJson("12key", j12)
-        prefs.distortionJson?.let { ToraHimeNative.setDistortionJson(it) }
+        val initialProfile = profileStore.getActiveProfile()
+        if (initialProfile.distortionJson.isNotBlank()) {
+            ToraHimeNative.setDistortionJson(initialProfile.distortionJson)
+        } else {
+            ToraHimeNative.resetDistortion()
+        }
 
-        val root = LinearLayout(this).apply {
+        val outerRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_bg))
-            val p = dp(16)
-            setPadding(p, dp(10), p, dp(28))
+        }
+
+        val topContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(16))
         }
 
         // Header
@@ -97,40 +123,114 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             setOnClickListener { finish() }
         }, LinearLayout.LayoutParams(dp(44), dp(44)))
         header.addView(TextView(this).apply {
-            text = "フリックの歪み自動調整"
-            textSize = 19f
+            text = "フリックの歪み調整"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_fg))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modeToggleBtn = Button(this).apply {
+            text = "プレビュー・管理"
+            textSize = 12f
+            setOnClickListener { setCalibratingMode(!isCalibratingMode) }
+        }
+        header.addView(modeToggleBtn)
+        topContent.addView(header)
+
+        // Named profile selector bar
+        val profileCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_bg),
+                dp(12).toFloat()
+            )
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+        val spinnerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        spinnerRow.addView(TextView(this).apply {
+            text = "パターン："
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_fg))
         })
-        root.addView(header)
+        profileSpinner = Spinner(this).apply {
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (suppressSpinnerCallback) return
+                    val chosen = profileList.getOrNull(pos) ?: return
+                    val active = profileStore.getActiveProfile()
+                    if (chosen.id != active.id) {
+                        val switched = profileStore.setActiveProfile(chosen.id)
+                        applyProfileJsonToNativeAndUi(switched.distortionJson)
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        spinnerRow.addView(profileSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        profileCard.addView(spinnerRow)
 
-        root.addView(TextView(this).apply {
-            text = "表示された文字をいつも通りの持ち方で入力するだけで、押し位置のズレやフリックの傾きを自動調整します。明らかに違うキーや方向の入力はエラーとなりやり直しになります。"
-            textSize = 13f
+        val profileBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        profileBtnRow.addView(Button(this).apply {
+            text = "+新規"
+            textSize = 11.5f
+            setOnClickListener { promptCreateProfile() }
+        }, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(3) })
+        profileBtnRow.addView(Button(this).apply {
+            text = "名前変更"
+            textSize = 11.5f
+            setOnClickListener { promptRenameProfile() }
+        }, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+            marginStart = dp(3)
+            marginEnd = dp(3)
+        })
+        profileBtnRow.addView(Button(this).apply {
+            text = "削除"
+            textSize = 11.5f
+            setOnClickListener { confirmDeleteProfile() }
+        }, LinearLayout.LayoutParams(0, dp(36), 0.9f).apply { marginStart = dp(3) })
+        profileCard.addView(profileBtnRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+        topContent.addView(profileCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+
+        // === Calibration Section (top prompt info; pad is pinned to screen bottom!) ===
+        calibrationSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        calibrationSection.addView(TextView(this).apply {
+            text = "下のキーボードは実際のIMEと同じ最下部・同じ高さに固定されています。いつもの持ち方で入力してください。"
+            textSize = 12f
             setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_sub))
-            setPadding(dp(4), dp(4), dp(4), dp(12))
+            setPadding(dp(4), dp(8), dp(4), dp(6))
         })
 
-        // Course selector (Full 46 chars first as default)
         val courseRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         courseRow.addView(Button(this).apply {
             text = "フル (46文字・基本)"
+            textSize = 12f
             setOnClickListener { startCourse(fullCourse) }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f).apply { marginEnd = dp(4) })
         courseRow.addView(Button(this).apply {
             text = "クイック (22文字)"
+            textSize = 12f
             setOnClickListener { startCourse(quickCourse) }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        root.addView(courseRow)
+        calibrationSection.addView(courseRow)
 
-        // Capture Card
-        captureCard = LinearLayout(this).apply {
+        val promptCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = EdgeToEdgeHelper.roundedCard(
                 ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_bg),
                 dp(14).toFloat()
             )
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
         }
         promptCounter = TextView(this).apply {
             textSize = 12f
@@ -138,7 +238,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         promptCharView = TextView(this).apply {
-            textSize = 48f
+            textSize = 46f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_accent_fg))
             gravity = Gravity.CENTER
@@ -161,12 +261,6 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         promptProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
         }
-        capturePad = Flick12KeyView(this).apply {
-            captureOnlyForCalibration = true
-            showWarpedOverlay = prefs.showWarpedKeycaps
-            setLayout(layoutSpec)
-            onRawStroke = { _, tx, ty, dx, dy -> handleCapturedStroke(tx, ty, dx, dy) }
-        }
         val padActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         padActions.addView(Button(this).apply {
             text = "やり直す"
@@ -177,32 +271,31 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             setOnClickListener { finishAndFit() }
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        captureCard.addView(promptCounter)
-        captureCard.addView(promptCharView)
-        captureCard.addView(promptHintView)
-        captureCard.addView(promptErrorView, LinearLayout.LayoutParams(
+        promptCard.addView(promptCounter)
+        promptCard.addView(promptCharView)
+        promptCard.addView(promptHintView)
+        promptCard.addView(promptErrorView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-        captureCard.addView(promptProgress, LinearLayout.LayoutParams(
+        ).apply { bottomMargin = dp(6) })
+        promptCard.addView(promptProgress, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(10) })
-        captureCard.addView(capturePad, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(248)
-        ))
-        captureCard.addView(padActions, LinearLayout.LayoutParams(
+        ).apply { bottomMargin = dp(6) })
+        promptCard.addView(padActions)
+
+        calibrationSection.addView(promptCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
-        root.addView(captureCard, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
+        topContent.addView(calibrationSection)
 
-        // Preview / Result Card
-        resultCard = LinearLayout(this).apply {
+        // === Preview / Management Section ===
+        previewSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val resultCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = EdgeToEdgeHelper.roundedCard(
                 ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_bg),
@@ -211,7 +304,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             setPadding(dp(14), dp(14), dp(14), dp(14))
         }
         resultSummary = TextView(this).apply {
-            text = "現在の歪みプレビュー（上のボタンから自動計測できます）"
+            text = "現在の歪みプレビュー"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_key_fg))
@@ -224,7 +317,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
                 manualSelectedLabel.text = "選択中: 「$label」"
             }
             onDistortionChanged = { json ->
-                prefs.distortionJson = json
+                profileStore.updateActiveDistortionJson(json)
                 if (ToraHimeNative.ensureLoaded()) {
                     ToraHimeNative.setDistortionJson(json)
                     refreshPolygons()
@@ -238,17 +331,19 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         ))
         resultCard.addView(Button(this).apply {
             text = "再計測する"
-            setOnClickListener { startCourse(currentCourseChars) }
+            setOnClickListener {
+                startCourse(currentCourseChars)
+                setCalibratingMode(true)
+            }
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
-        root.addView(resultCard, LinearLayout.LayoutParams(
+        previewSection.addView(resultCard, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
+        ).apply { topMargin = dp(10) })
 
-        // Options Card
         val optCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = EdgeToEdgeHelper.roundedCard(
@@ -266,7 +361,7 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             }
         }
         adaptiveSwitch = Switch(this).apply {
-            text = "普段の入力で少しずつ自動微調整 (EMA)"
+            text = "普段の入力で自動最適化（元の測定値は上書きしない）"
             isChecked = true
             setOnCheckedChangeListener { _, checked ->
                 previewView.setAdaptive(checked)
@@ -278,17 +373,19 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
         optCard.addView(Button(this).apply {
-            text = "歪みをリセット"
+            text = "自動最適化のみリセット（元の測定値に戻す）"
             setOnClickListener {
                 lifecycleScope.launch(Dispatchers.IO) {
-                    val fresh = ToraHimeNative.resetDistortion()
-                    prefs.distortionJson = fresh
+                    val baseOnly = ToraHimeNative.resetDistortionAdaptation()
+                    if (baseOnly.isNotBlank()) {
+                        profileStore.updateActiveDistortionJson(baseOnly)
+                    }
                     val polys = ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
                     withContext(Dispatchers.Main) {
-                        previewView.bind(layoutSpec, fresh, polys)
+                        previewView.bind(layoutSpec, baseOnly, polys)
                         capturePad.updatePolygons(polys)
-                        resultSummary.text = "歪みを初期状態にリセットしました"
-                        Toast.makeText(this@DistortionCalibratorActivity, "リセットしました", Toast.LENGTH_SHORT).show()
+                        resultSummary.text = "自動最適化分のみリセットし、元の測定値に戻しました"
+                        Toast.makeText(this@DistortionCalibratorActivity, "元の測定値に戻しました", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -296,12 +393,30 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
-        root.addView(optCard, LinearLayout.LayoutParams(
+        optCard.addView(Button(this).apply {
+            text = "このプロファイルを初期化"
+            setOnClickListener {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val fresh = ToraHimeNative.resetDistortion()
+                    profileStore.updateActiveDistortionJson(fresh)
+                    val polys = ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
+                    withContext(Dispatchers.Main) {
+                        previewView.bind(layoutSpec, fresh, polys)
+                        capturePad.updatePolygons(polys)
+                        resultSummary.text = "このプロファイルを初期状態にリセットしました"
+                        Toast.makeText(this@DistortionCalibratorActivity, "初期化しました", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
+        ).apply { topMargin = dp(4) })
+        previewSection.addView(optCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
 
-        // Collapsed manual fine-tune toggle
         val fineToggle = TextView(this).apply {
             text = "▶ 手動で微調整（上級者向け）"
             textSize = 13f
@@ -341,18 +456,137 @@ class DistortionCalibratorActivity : AppCompatActivity() {
             previewView.invalidate()
             fineToggle.text = if (open) "▼ 手動で微調整（上級者向け）" else "▶ 手動で微調整（上級者向け）"
         }
-        root.addView(fineToggle)
-        root.addView(fineTuneBody)
+        previewSection.addView(fineToggle)
+        previewSection.addView(fineTuneBody)
+        topContent.addView(previewSection)
 
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_bg))
-            addView(root)
+        val topScroll = ScrollView(this).apply {
+            addView(topContent)
         }
-        setContentView(scroll)
-        EdgeToEdgeHelper.enable(this, scroll)
+        outerRoot.addView(topScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
 
+        // Bottom-pinned exact IME-sized capture pad (no horizontal/bottom padding!)
+        bottomDock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(this@DistortionCalibratorActivity, R.color.th_bg))
+        }
+        capturePad = Flick12KeyView(this).apply {
+            captureOnlyForCalibration = true
+            showWarpedOverlay = prefs.showWarpedKeycaps
+            setLayout(layoutSpec)
+            onRawStroke = { _, tx, ty, dx, dy -> handleCapturedStroke(tx, ty, dx, dy) }
+        }
+        bottomDock.addView(capturePad, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(248)
+        ))
+        outerRoot.addView(bottomDock, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        setContentView(outerRoot)
+        EdgeToEdgeHelper.enable(this, outerRoot)
+
+        refreshProfileSpinner()
         loadCurrentProfileIntoPreview()
         startCourse(fullCourse)
+        setCalibratingMode(true)
+    }
+
+    private fun setCalibratingMode(calibrating: Boolean) {
+        isCalibratingMode = calibrating
+        calibrationSection.visibility = if (calibrating) View.VISIBLE else View.GONE
+        bottomDock.visibility = if (calibrating) View.VISIBLE else View.GONE
+        previewSection.visibility = if (calibrating) View.GONE else View.VISIBLE
+        modeToggleBtn.text = if (calibrating) "プレビュー・管理" else "計測に戻る"
+    }
+
+    private fun refreshProfileSpinner() {
+        profileList = profileStore.listProfiles()
+        val activeId = profileStore.getActiveProfile().id
+        val names = profileList.map { it.name }
+        suppressSpinnerCallback = true
+        profileSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        val idx = profileList.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        profileSpinner.setSelection(idx)
+        suppressSpinnerCallback = false
+    }
+
+    private fun applyProfileJsonToNativeAndUi(distJson: String) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val effectiveJson = if (distJson.isNotBlank()) {
+                ToraHimeNative.setDistortionJson(distJson)
+                distJson
+            } else {
+                ToraHimeNative.resetDistortion()
+            }
+            val polys = ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
+            withContext(Dispatchers.Main) {
+                previewView.bind(layoutSpec, effectiveJson, polys)
+                adaptiveSwitch.isChecked = previewView.getAdaptive()
+                capturePad.updatePolygons(polys)
+            }
+        }
+    }
+
+    private fun promptCreateProfile() {
+        val edit = EditText(this).apply {
+            hint = "例：片手右手・寝転び・左手"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("新しい歪みパターンを作成")
+            .setView(edit)
+            .setPositiveButton("作成") { _, _ ->
+                val p = profileStore.createProfile(edit.text.toString(), "")
+                refreshProfileSpinner()
+                applyProfileJsonToNativeAndUi(p.distortionJson)
+                startCourse(currentCourseChars)
+                setCalibratingMode(true)
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun promptRenameProfile() {
+        val active = profileStore.getActiveProfile()
+        val edit = EditText(this).apply {
+            setText(active.name)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("パターン名を変更")
+            .setView(edit)
+            .setPositiveButton("保存") { _, _ ->
+                if (profileStore.renameProfile(active.id, edit.text.toString())) {
+                    refreshProfileSpinner()
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun confirmDeleteProfile() {
+        val active = profileStore.getActiveProfile()
+        if (profileStore.listProfiles().size <= 1) {
+            Toast.makeText(this, "最後のパターンは削除できません", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("「${active.name}」を削除しますか？")
+            .setPositiveButton("削除") { _, _ ->
+                if (profileStore.deleteProfile(active.id)) {
+                    refreshProfileSpinner()
+                    applyProfileJsonToNativeAndUi(profileStore.getActiveProfile().distortionJson)
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun buildPrompts(chars: String): List<PromptItem> {
@@ -382,7 +616,6 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         promptIdx = 0
         recordedStrokes.clear()
         promptErrorView.visibility = View.GONE
-        captureCard.visibility = View.VISIBLE
         renderCurrentPrompt()
     }
 
@@ -445,27 +678,29 @@ class DistortionCalibratorActivity : AppCompatActivity() {
         recordedStrokes.forEach { arr.put(it) }
         val payload = arr.toString()
         val count = recordedStrokes.size
+        val profileName = profileStore.getActiveProfile().name
 
-        captureCard.visibility = View.GONE
+        setCalibratingMode(false)
         resultSummary.text = "自動調整を計算中..."
         lifecycleScope.launch(Dispatchers.IO) {
             val fittedJson = ToraHimeNative.fitDistortionFromStrokesJson(payload)
             if (fittedJson.isNotBlank() && fittedJson != "{}") {
-                prefs.distortionJson = fittedJson
+                profileStore.updateActiveDistortionJson(fittedJson)
             }
             val polys = ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
             withContext(Dispatchers.Main) {
                 previewView.bind(layoutSpec, fittedJson, polys)
                 adaptiveSwitch.isChecked = previewView.getAdaptive()
                 capturePad.updatePolygons(polys)
-                resultSummary.text = "✓ ${count}件の入力から自動調整しました！外枠と文字の傾きに反映済み"
+                resultSummary.text = "✓ 「$profileName」に${count}件の入力から自動調整を保存しました！"
                 Toast.makeText(this@DistortionCalibratorActivity, "自動調整を保存しました", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
     private fun loadCurrentProfileIntoPreview() {
-        val distJson = prefs.distortionJson ?: ToraHimeNative.getDistortionJson()
+        val active = profileStore.getActiveProfile()
+        val distJson = active.distortionJson.ifBlank { ToraHimeNative.getDistortionJson() }
         lifecycleScope.launch(Dispatchers.IO) {
             val polys = ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
             withContext(Dispatchers.Main) {

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use memmap2::Mmap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::inflate::inflate_raw;
 use crate::MitsumeError;
@@ -796,23 +796,172 @@ pub fn builtin_fallback_dict() -> Dictionary {
     ])
 }
 
-/// Simple user lexicon TSV (`reading\tsurface[\tcost]`).
+/// Entry stored inside the Mozc-compatible user dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserDictEntry {
+    pub reading: String,
+    pub surface: String,
+    pub pos: String,
+    pub comment: String,
+    pub cost: i32,
+}
+
+/// Mozc-format TSV user dictionary (`reading\tsurface\tpos[\tcomment]`) with `抑制単語` suppression.
 #[derive(Default, Clone)]
 pub struct UserLexicon {
     entries: FxHashMap<String, Vec<(String, i32)>>,
+    raw_entries: Vec<UserDictEntry>,
+    suppressed: FxHashSet<(String, String)>,
+    suppressed_any_reading: FxHashSet<String>,
 }
 
 impl UserLexicon {
     pub fn add(&mut self, reading: &str, surface: &str, cost: i32) {
-        let list = self.entries.entry(reading.to_string()).or_default();
+        let norm_r = normalize_reading(reading);
+        let list = self.entries.entry(norm_r.clone()).or_default();
         if let Some(item) = list.iter_mut().find(|(s, _)| s == surface) {
             item.1 = item.1.min(cost);
         } else {
             list.push((surface.to_string(), cost));
+        }
+        if let Some(raw) = self
+            .raw_entries
+            .iter_mut()
+            .find(|e| e.reading == norm_r && e.surface == surface && e.pos != "抑制単語")
+        {
+            raw.cost = raw.cost.min(cost);
+        } else {
+            self.raw_entries.push(UserDictEntry {
+                reading: norm_r,
+                surface: surface.to_string(),
+                pos: "名詞".to_string(),
+                comment: String::new(),
+                cost,
+            });
         }
     }
 
     pub fn lookup(&self, reading: &str) -> &[(String, i32)] {
         self.entries.get(reading).map_or(&[], Vec::as_slice)
     }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.raw_entries.clear();
+        self.suppressed.clear();
+        self.suppressed_any_reading.clear();
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.raw_entries.len()
+    }
+
+    pub fn entries(&self) -> &[UserDictEntry] {
+        &self.raw_entries
+    }
+
+    /// Returns true if `(reading, surface)` is suppressed by a `抑制単語` entry.
+    #[inline]
+    pub fn is_suppressed(&self, reading: &str, surface: &str) -> bool {
+        if self.suppressed.is_empty() && self.suppressed_any_reading.is_empty() {
+            return false;
+        }
+        if self.suppressed_any_reading.contains(surface) {
+            return true;
+        }
+        let norm_r = normalize_reading(reading);
+        self.suppressed.contains(&(norm_r, surface.to_string()))
+    }
+
+    /// Replaces user dictionary contents from Mozc TSV (`reading\tsurface\tpos[\tcomment]`).
+    /// Lines starting with `#` or empty lines are skipped. Returns total loaded entries.
+    pub fn import_mozc_tsv(&mut self, tsv: &str) -> usize {
+        self.clear();
+        for line in tsv.lines() {
+            let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+            if trimmed.trim().is_empty() || trimmed.trim_start().starts_with('#') {
+                continue;
+            }
+            let cols: Vec<&str> = trimmed.split('\t').collect();
+            if cols.len() < 2 {
+                continue;
+            }
+            let raw_r = cols[0].trim();
+            let surface = cols[1].trim();
+            if surface.is_empty() {
+                continue;
+            }
+            let pos = cols.get(2).map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or("名詞");
+            let comment = cols.get(3).map(|s| s.trim()).unwrap_or("");
+            let norm_r = if raw_r == "*" || raw_r.is_empty() {
+                raw_r.to_string()
+            } else {
+                normalize_reading(raw_r)
+            };
+
+            if pos == "抑制単語" {
+                if norm_r == "*" || norm_r.is_empty() {
+                    self.suppressed_any_reading.insert(surface.to_string());
+                } else {
+                    self.suppressed.insert((norm_r.clone(), surface.to_string()));
+                }
+                self.raw_entries.push(UserDictEntry {
+                    reading: norm_r,
+                    surface: surface.to_string(),
+                    pos: pos.to_string(),
+                    comment: comment.to_string(),
+                    cost: 0,
+                });
+            } else {
+                if norm_r.is_empty() || norm_r == "*" {
+                    continue;
+                }
+                let cost = if pos == "サジェストのみ" { 400 } else { 100 };
+                let list = self.entries.entry(norm_r.clone()).or_default();
+                if let Some(item) = list.iter_mut().find(|(s, _)| s == surface) {
+                    item.1 = item.1.min(cost);
+                } else {
+                    list.push((surface.to_string(), cost));
+                }
+                self.raw_entries.push(UserDictEntry {
+                    reading: norm_r,
+                    surface: surface.to_string(),
+                    pos: pos.to_string(),
+                    comment: comment.to_string(),
+                    cost,
+                });
+            }
+        }
+        self.raw_entries.len()
+    }
+
+    /// Exports all user dictionary entries (including `抑制単語`) in standard Mozc TSV format.
+    pub fn export_mozc_tsv(&self) -> String {
+        let mut out = String::new();
+        for e in &self.raw_entries {
+            out.push_str(&e.reading);
+            out.push('\t');
+            out.push_str(&e.surface);
+            out.push('\t');
+            out.push_str(&e.pos);
+            if !e.comment.is_empty() {
+                out.push('\t');
+                out.push_str(&e.comment);
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn normalize_reading(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if ('\u{30A1}'..='\u{30F6}').contains(&c) {
+                char::from_u32(c as u32 - 0x60).unwrap_or(c)
+            } else {
+                c
+            }
+        })
+        .collect()
 }

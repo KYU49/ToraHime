@@ -27,6 +27,7 @@ import icu.ejapon.torahime.model.KeyAction
 import icu.ejapon.torahime.model.KeyboardLayoutSpec
 import icu.ejapon.torahime.model.LiveConversionState
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
+import icu.ejapon.torahime.settings.DistortionProfileStore
 import icu.ejapon.torahime.settings.ModelManager
 import icu.ejapon.torahime.settings.PrefsStore
 import icu.ejapon.torahime.settings.SettingsActivity
@@ -36,6 +37,8 @@ import icu.ejapon.torahime.ui.DeleteSweepCalculator
 import icu.ejapon.torahime.ui.DeleteSweepDirection
 import icu.ejapon.torahime.ui.EmojiSymbolPanelView
 import icu.ejapon.torahime.ui.Flick12KeyView
+import icu.ejapon.torahime.ui.FlickPetalOverlayView
+import icu.ejapon.torahime.ui.FrequentSymbolStore
 import icu.ejapon.torahime.ui.LiveConversionBarView
 import icu.ejapon.torahime.ui.QwertyGlideView
 import java.util.concurrent.Executors
@@ -47,7 +50,7 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * - Bottom-left `あa` tap toggles 12-key JP ↔ 12-key EN without committing; long-press switches to/from QWERTY.
  * - Symbols/Emoji panels also open without committing composing text.
- * - Top conversion bar hosts a compact `🌐` system IME picker next to `⚙`.
+ * - Full-IME non-touchable `FlickPetalOverlayView` prevents top-row UP flick petal clipping.
  * - Two-stage live conversion: coalesced Pruner-only `*Only` + `convertLiveFast()` immediately,
  *   plus cancellable debounced `refineLiveForGen(gen)` guarded by lock-free `AtomicLong` / `AtomicBool`.
  * - Selection sync routed through `ComposingSelectionPolicy` with `setComposingRegion` so mid-phrase
@@ -63,6 +66,7 @@ class ToraHimeImeService : InputMethodService() {
     private val inFlightKeystrokes = AtomicInteger(0)
 
     private lateinit var prefs: PrefsStore
+    private lateinit var distortionProfileStore: DistortionProfileStore
     private lateinit var modelManager: ModelManager
     private lateinit var clipboardStore: ClipboardStore
     private lateinit var barView: LiveConversionBarView
@@ -71,6 +75,7 @@ class ToraHimeImeService : InputMethodService() {
     private lateinit var emojiSymbolPanel: EmojiSymbolPanelView
     private lateinit var clipboardPanel: ClipboardPanelView
     private lateinit var bodyContainer: FrameLayout
+    private lateinit var petalOverlay: FlickPetalOverlayView
     private lateinit var candidatePopup: CandidatePopupWindow
 
     private var layout12KeyJa: KeyboardLayoutSpec? = null
@@ -117,6 +122,7 @@ class ToraHimeImeService : InputMethodService() {
     override fun onCreate() {
         super.onCreate()
         prefs = PrefsStore(this)
+        distortionProfileStore = DistortionProfileStore(prefs)
         modelManager = ModelManager(this)
         clipboardStore = ClipboardStore(this, prefs)
         clipboardStore.startListening()
@@ -133,17 +139,21 @@ class ToraHimeImeService : InputMethodService() {
             WindowInsetsControllerCompat(w, w.decorView).isAppearanceLightNavigationBars = !isDark
         }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val outerFrame = FrameLayout(this).apply {
             setBackgroundColor(ContextCompat.getColor(this@ToraHimeImeService, R.color.th_bg))
         }
         // Apply Android 15 navigation bar / display cutout insets cleanly at the bottom and sides.
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(outerFrame) { v, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
             )
             v.setPadding(bars.left, 0, bars.right, bars.bottom)
             insets
+        }
+
+        val mainColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(this@ToraHimeImeService, R.color.th_bg))
         }
 
         barView = LiveConversionBarView(this).apply {
@@ -153,7 +163,9 @@ class ToraHimeImeService : InputMethodService() {
                 hasPendingComposing = true
                 runEngine({ ToraHimeNative.toggleBoundaryReading(readingIdx) }) { json ->
                     applyStateJson(json, gen)
-                    scheduleRefineIfNeeded()
+                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY) {
+                        scheduleRefineIfNeeded()
+                    }
                 }
             }
             onToggleBoundary = { displayIdx ->
@@ -162,7 +174,9 @@ class ToraHimeImeService : InputMethodService() {
                 hasPendingComposing = true
                 runEngine({ ToraHimeNative.toggleBoundary(displayIdx) }) { json ->
                     applyStateJson(json, gen)
-                    scheduleRefineIfNeeded()
+                    if (prefs.engineMode != EngineMode.NAGAMOCHI_ONLY) {
+                        scheduleRefineIfNeeded()
+                    }
                 }
             }
             onSegmentTapped = { segIdx, screenX, _ ->
@@ -232,12 +246,15 @@ class ToraHimeImeService : InputMethodService() {
                 showPanel(PanelMode.CLIPBOARD)
             }
         }
-        root.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)))
+        mainColumn.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58)))
 
         val kbHeight = dp(248)
         bodyContainer = FrameLayout(this)
 
+        petalOverlay = FlickPetalOverlayView(this)
+
         flick12KeyView = Flick12KeyView(this).apply {
+            this.petalOverlay = this@ToraHimeImeService.petalOverlay
             onKeyAction = ::handleAction
             onLongPressAction = ::handleAction
             onDeleteSweepStart = ::startDeleteSweep
@@ -246,7 +263,10 @@ class ToraHimeImeService : InputMethodService() {
             onDistortionUpdated = {
                 safeExec {
                     if (ToraHimeNative.ensureLoaded()) {
-                        prefs.distortionJson = ToraHimeNative.getDistortionJson()
+                        val updated = ToraHimeNative.getDistortionJson()
+                        if (updated.isNotBlank()) {
+                            distortionProfileStore.updateActiveDistortionJson(updated)
+                        }
                     }
                 }
             }
@@ -275,6 +295,8 @@ class ToraHimeImeService : InputMethodService() {
             }
         }
         emojiSymbolPanel = EmojiSymbolPanelView(this).apply {
+            frequentStore = FrequentSymbolStore(prefs)
+            isIncognitoProvider = { prefs.incognitoMode }
             onInsertText = { txt ->
                 if (isComposingActive()) {
                     dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(txt) }, scheduleRefine = true)
@@ -318,12 +340,15 @@ class ToraHimeImeService : InputMethodService() {
         bodyContainer.addView(qwertyGlideView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
         bodyContainer.addView(emojiSymbolPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
         bodyContainer.addView(clipboardPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, kbHeight))
-        root.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kbHeight))
+        mainColumn.addView(bodyContainer, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, kbHeight))
+
+        outerFrame.addView(mainColumn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        outerFrame.addView(petalOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         reloadLayoutsFromPrefs()
         showPanel(activeKeyboardMode)
-        ViewCompat.requestApplyInsets(root)
-        return root
+        ViewCompat.requestApplyInsets(outerFrame)
+        return outerFrame
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -345,12 +370,24 @@ class ToraHimeImeService : InputMethodService() {
         clipboardStore.syncFromSystemClipboard()
         val mode = prefs.engineMode
         val incog = prefs.incognitoMode
+        val userDict = prefs.userDictTsv
+        val symWidth = prefs.symbolWidthConfigJson
+        val typoJson = prefs.typoProfileJson
         val bestMitsumeDir = modelManager.findBestMitsumeDir()
         safeExec {
             val liteDict = modelManager.ensureBundledLiteLexicon()
             if (ToraHimeNative.ensureLoaded()) {
                 ToraHimeNative.setMode(mode.wireName)
                 ToraHimeNative.setIncognito(incog)
+                if (!userDict.isNullOrEmpty()) {
+                    ToraHimeNative.setUserDictTsv(userDict)
+                }
+                if (!symWidth.isNullOrEmpty()) {
+                    ToraHimeNative.setSymbolWidthConfigJson(symWidth)
+                }
+                if (!typoJson.isNullOrEmpty()) {
+                    ToraHimeNative.setTypoProfileJson(typoJson)
+                }
                 val status = runCatching {
                     org.json.JSONObject(ToraHimeNative.getStatusJson())
                 }.getOrNull()
@@ -474,6 +511,9 @@ class ToraHimeImeService : InputMethodService() {
         mainHandler.removeCallbacks(refineRunnable)
         bumpInputGen()
         candidatePopup.dismiss()
+        if (::petalOverlay.isInitialized) {
+            petalOverlay.clear()
+        }
         if (finishingInput) {
             clearPostCommitUndo()
             cancelComposingLocalAndNative(finishInInputConnection = false)
@@ -550,7 +590,10 @@ class ToraHimeImeService : InputMethodService() {
     private fun initEngineAsync() {
         val mDir = modelManager.findBestMitsumeDir()
         val ngFile = modelManager.findNagamochiGguf()
-        val dist = prefs.distortionJson
+        val dist = distortionProfileStore.getActiveProfile().distortionJson
+        val userDict = prefs.userDictTsv
+        val symWidth = prefs.symbolWidthConfigJson
+        val typoJson = prefs.typoProfileJson
         val l12 = prefs.load12KeyLayoutJson()
         val lq = prefs.loadQwertyLayoutJson()
         val mode = prefs.engineMode
@@ -561,8 +604,19 @@ class ToraHimeImeService : InputMethodService() {
             if (!ToraHimeNative.ensureLoaded()) return@safeExec
             ToraHimeNative.setLayoutJson("12key", l12)
             ToraHimeNative.setLayoutJson("qwerty", lq)
-            if (!dist.isNullOrEmpty()) {
+            if (dist.isNotBlank()) {
                 ToraHimeNative.setDistortionJson(dist)
+            } else {
+                ToraHimeNative.resetDistortion()
+            }
+            if (!userDict.isNullOrEmpty()) {
+                ToraHimeNative.setUserDictTsv(userDict)
+            }
+            if (!symWidth.isNullOrEmpty()) {
+                ToraHimeNative.setSymbolWidthConfigJson(symWidth)
+            }
+            if (!typoJson.isNullOrEmpty()) {
+                ToraHimeNative.setTypoProfileJson(typoJson)
             }
             ToraHimeNative.setMode(mode.wireName)
             ToraHimeNative.setIncognito(incog)
@@ -598,13 +652,15 @@ class ToraHimeImeService : InputMethodService() {
         if (sq != null) {
             qwertyGlideView.setLayout(sq)
         }
-        val dist = prefs.distortionJson
+        val dist = distortionProfileStore.getActiveProfile().distortionJson
         safeExec {
             if (!ToraHimeNative.ensureLoaded()) return@safeExec
             ToraHimeNative.setLayoutJson("12key", j12)
             ToraHimeNative.setLayoutJson("qwerty", jq)
-            if (!dist.isNullOrEmpty()) {
+            if (dist.isNotBlank()) {
                 ToraHimeNative.setDistortionJson(dist)
+            } else {
+                ToraHimeNative.resetDistortion()
             }
             val polys = ConversionStateParser.parsePolygons(ToraHimeNative.getDistortionPolygonsJson(60, 40))
             mainHandler.post {
@@ -626,6 +682,9 @@ class ToraHimeImeService : InputMethodService() {
     }
 
     private fun showPanel(mode: PanelMode) {
+        if (::petalOverlay.isInitialized) {
+            petalOverlay.clear()
+        }
         currentPanel = mode
         if (mode == PanelMode.TWELVE_KEY_JA || mode == PanelMode.TWELVE_KEY_EN) {
             lastTwelveKeyMode = mode
@@ -776,18 +835,33 @@ class ToraHimeImeService : InputMethodService() {
         }
     }
 
+    private fun applyWidthIfNeeded(text: String, stateName: String): String {
+        if (text.isEmpty() || text == "ー" || !ToraHimeNative.isLoaded()) return text
+        val hasCandidateChar = text.any { c ->
+            c.code in 0x20..0x7E ||
+                c.code in 0xFF01..0xFF5E ||
+                c == '。' || c == '、' || c == '〜' || c == '　' || c == '−'
+        }
+        return if (hasCandidateChar) {
+            ToraHimeNative.applySymbolWidth(text, stateName)
+        } else {
+            text
+        }
+    }
+
     private fun handleAction(action: KeyAction) {
         when (action.type) {
             "text" -> {
-                val v = action.value.orEmpty()
-                if (v.isEmpty()) return
+                val raw = action.value.orEmpty()
+                if (raw.isEmpty()) return
                 if (currentPanel == PanelMode.TWELVE_KEY_EN) {
-                    val out = if (enShiftActive) {
+                    val cased = if (enShiftActive) {
                         enShiftActive = false
-                        v.uppercase()
+                        raw.uppercase()
                     } else {
-                        v
+                        raw
                     }
+                    val out = applyWidthIfNeeded(cased, "english")
                     if (isComposingActive()) {
                         dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(out) }, scheduleRefine = true)
                     } else {
@@ -796,6 +870,8 @@ class ToraHimeImeService : InputMethodService() {
                     }
                     return
                 }
+                val stateName = if (isComposingActive()) "composing" else "pre_composition"
+                val v = applyWidthIfNeeded(raw, stateName)
                 dispatchCoalescedEdit({ ToraHimeNative.appendKanaOnly(v) }, scheduleRefine = true)
             }
             "romaji" -> {
@@ -816,11 +892,17 @@ class ToraHimeImeService : InputMethodService() {
                 }
             }
             "space" -> {
+                val spState = when {
+                    currentPanel == PanelMode.TWELVE_KEY_EN -> "english"
+                    isComposingActive() -> "composing"
+                    else -> "pre_composition"
+                }
+                val sp = applyWidthIfNeeded(" ", spState)
                 if (isComposingActive()) {
-                    commitCurrent { runCatching { currentInputConnection?.commitText(" ", 1) } }
+                    commitCurrent { runCatching { currentInputConnection?.commitText(sp, 1) } }
                 } else {
                     clearPostCommitUndo()
-                    runCatching { currentInputConnection?.commitText(" ", 1) }
+                    runCatching { currentInputConnection?.commitText(sp, 1) }
                 }
             }
             "cursor_left" -> {
@@ -1060,6 +1142,12 @@ class ToraHimeImeService : InputMethodService() {
         safeExec {
             if (!ToraHimeNative.ensureLoaded()) return@safeExec
             val committed = ToraHimeNative.commit()
+            if (!prefs.incognitoMode && committed.isNotEmpty()) {
+                val tp = ToraHimeNative.getTypoProfileJson()
+                if (tp.isNotBlank() && tp != prefs.typoProfileJson) {
+                    prefs.typoProfileJson = tp
+                }
+            }
             mainHandler.post {
                 if (gen != inputGen.get()) return@post
                 expectingSelectionSelfUpdate = false

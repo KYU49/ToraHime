@@ -47,6 +47,19 @@ pub fn hira_to_kata(s: &str) -> String {
         .collect()
 }
 
+/// Normalizes heuristic lexicon costs so Sudachi-only entries (whose raw costs can be 0)
+/// never outrank real Mozc dictionary words. Neural `MitsumePruner` still receives raw `sudachi_cost`.
+#[inline]
+pub fn effective_lexicon_cost(e: &Edge) -> i32 {
+    if e.mozc_cost >= 0 {
+        e.mozc_cost
+    } else if e.sudachi_cost >= 0 {
+        5200 + (e.sudachi_cost / 2).clamp(0, 4500)
+    } else {
+        9000
+    }
+}
+
 /// Builds the reading edge lattice `[0..n)` from dictionary + user lexicon + katakana/hiragana/digit rules.
 pub fn build_lattice(
     reading: &str,
@@ -78,6 +91,9 @@ pub fn build_lattice(
             dict.visit_entries(
                 &span_buf,
                 |surf, cost| {
+                    if user.is_suppressed(&span_buf, surf) {
+                        return;
+                    }
                     let rank_u = mozc_rank.min(NO_RANK as usize - 1) as u16;
                     mozc_rank += 1;
                     let idx = edges.len();
@@ -95,6 +111,9 @@ pub fn build_lattice(
                     by_surf.insert(surf.to_string(), idx);
                 },
                 |surf, cost| {
+                    if user.is_suppressed(&span_buf, surf) {
+                        return;
+                    }
                     sud_tmp.push((surf.to_string(), cost));
                 },
             );
@@ -125,6 +144,9 @@ pub fn build_lattice(
             }
 
             for (surf, cost) in user.lookup(&span_buf) {
+                if user.is_suppressed(&span_buf, surf) {
+                    continue;
+                }
                 if let Some(&existing) = by_surf.get(surf) {
                     let e = &mut edges[existing];
                     e.is_user = true;
@@ -146,19 +168,21 @@ pub fn build_lattice(
 
             if by_surf.is_empty() {
                 if let Some(sym) = crate::symbols::primary_lattice_symbol(&span_buf) {
-                    let idx = edges.len();
-                    edges.push(Edge {
-                        start: start as u16,
-                        end: end as u16,
-                        surface: sym.to_string(),
-                        kinds: KIND_DICT,
-                        mozc_rank: 0,
-                        mozc_cost: 4800,
-                        sudachi_rank: NO_RANK,
-                        sudachi_cost: -1,
-                        is_user: false,
-                    });
-                    by_surf.insert(sym.to_string(), idx);
+                    if !user.is_suppressed(&span_buf, sym) {
+                        let idx = edges.len();
+                        edges.push(Edge {
+                            start: start as u16,
+                            end: end as u16,
+                            surface: sym.to_string(),
+                            kinds: KIND_DICT,
+                            mozc_rank: 0,
+                            mozc_cost: 4800,
+                            sudachi_rank: NO_RANK,
+                            sudachi_cost: -1,
+                            is_user: false,
+                        });
+                        by_surf.insert(sym.to_string(), idx);
+                    }
                 }
             }
 
@@ -282,11 +306,7 @@ pub fn ensure_merged_span_edges(
     // First pass: for each forbidden boundary p, join top-3 left edges ending at p with top-2 right edges
     // starting at p so multi-morpheme merges like `言っ|た` -> `言った` / `行った` compete even when a rare
     // dictionary entry like `いった -> 一太` already exists on `[a..b]`.
-    let edge_cost = |e: &Edge| -> i32 {
-        let mc = if e.mozc_cost >= 0 { e.mozc_cost } else { i32::MAX };
-        let sc = if e.sudachi_cost >= 0 { e.sudachi_cost } else { i32::MAX };
-        mc.min(sc).min(9000)
-    };
+    let edge_cost = effective_lexicon_cost;
     let forbidden_list: Vec<usize> = constraints.forbidden.iter().copied().filter(|&p| p > 0 && p < n).collect();
     for p in forbidden_list {
         let mut left_cands: Vec<(usize, String, i32)> = edges

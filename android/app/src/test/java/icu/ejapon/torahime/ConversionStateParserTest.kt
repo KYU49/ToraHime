@@ -161,7 +161,8 @@ class ConversionStateParserTest {
               "keys": [
                 {"id":"left","label":"←","rect":{"x":0,"y":0.25,"w":0.2,"h":0.25},"role":"function","tap":{"type":"cursor_left"}},
                 {"id":"right","label":"→","rect":{"x":0.8,"y":0.25,"w":0.2,"h":0.25},"role":"function","tap":{"type":"cursor_right"}},
-                {"id":"ya","label":"や","rect":{"x":0.4,"y":0.5,"w":0.2,"h":0.25},"role":"character","tap":{"type":"text","value":"や"},"flick":{"center":{"type":"text","value":"や"},"left":null,"right":null}}
+                {"id":"ya","label":"や","rect":{"x":0.4,"y":0.5,"w":0.2,"h":0.25},"role":"character","tap":{"type":"text","value":"や"},"flick":{"center":{"type":"text","value":"や"},"left":null,"right":null}},
+                {"id":"globe","label":"🌐","rect":{"x":0,"y":0.75,"w":0.2,"h":0.25},"role":"globe","tap":{"type":"custom_command","value":"ime_picker"}}
               ]
             }
         """.trimIndent()
@@ -171,6 +172,10 @@ class ConversionStateParserTest {
         assertEquals("cursor_down", migrated.findKey("right")?.flick?.down?.type)
         assertEquals("（", migrated.findKey("ya")?.flick?.left?.value)
         assertEquals("）", migrated.findKey("ya")?.flick?.right?.value)
+        assertEquals("あa", migrated.findKey("globe")?.label)
+        assertEquals("globe_switch", migrated.findKey("globe")?.tap?.type)
+        assertEquals("custom_command", migrated.findKey("globe")?.longPress?.type)
+        assertEquals("switch_qwerty", migrated.findKey("globe")?.longPress?.value)
 
         val legacyDist = """
             {

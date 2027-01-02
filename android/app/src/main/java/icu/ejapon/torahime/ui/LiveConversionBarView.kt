@@ -51,29 +51,15 @@ class LiveConversionBarView(context: Context) : LinearLayout(context) {
         setBackgroundColor(ContextCompat.getColor(context, R.color.th_bar_bg))
         setPadding(dp(2), dp(2), dp(3), dp(2))
 
-        val leftStack = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-        }
         val settingsIcon = TextView(context).apply {
             text = "⚙"
-            textSize = 14f
+            textSize = 16f
             gravity = Gravity.CENTER
             contentDescription = "設定を開く"
             setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
             setOnClickListener { onOpenSettingsClicked?.invoke() }
         }
-        val imePickerIcon = TextView(context).apply {
-            text = "🌐"
-            textSize = 12f
-            gravity = Gravity.CENTER
-            contentDescription = "キーボードを切替"
-            setTextColor(ContextCompat.getColor(context, R.color.th_key_sub))
-            setOnClickListener { onOpenImePickerClicked?.invoke() }
-        }
-        leftStack.addView(settingsIcon, LayoutParams(dp(30), dp(26)))
-        leftStack.addView(imePickerIcon, LayoutParams(dp(30), dp(26)))
-        addView(leftStack, LayoutParams(dp(30), LayoutParams.WRAP_CONTENT))
+        addView(settingsIcon, LayoutParams(dp(32), LayoutParams.MATCH_PARENT))
 
         englishChip = TextView(context).apply {
             visibility = GONE
@@ -470,7 +456,9 @@ private class ConversionStripCanvas(context: Context) : View(context) {
                 readW += w
                 if (k < rLen - 1) readW += readingCharGap
             }
-            val surfW = surfacePaint.measureText(seg.surface)
+            val badge = WidthBadgeClassifier.classify(seg.surface)
+            val badgePad = if (badge != null) 7f * density else 0f
+            val surfW = surfacePaint.measureText(seg.surface) + badgePad
             val colW = maxOf(readW, surfW, minColW) + colPadH * 2f
             val colLeft = curX
             val colRight = curX + colW
@@ -580,7 +568,27 @@ private class ConversionStripCanvas(context: Context) : View(context) {
                 val uy = botBottom - 2.2f * density
                 canvas.drawLine(col.colLeft + 4f * density, uy, col.colRight - 4f * density, uy, lockedUnderlinePaint)
             }
-            canvas.drawText(col.surface, (col.colLeft + col.colRight) * 0.5f, surfBase, surfacePaint)
+            val badge = WidthBadgeClassifier.classify(col.surface)
+            val textCx = (col.colLeft + col.colRight) * 0.5f - (if (badge != null) 2.5f * density else 0f)
+            canvas.drawText(col.surface, textCx, surfBase, surfacePaint)
+            if (badge != null) {
+                val prevColor = splitHintPaint.color
+                val prevAlpha = splitHintPaint.alpha
+                val prevSize = splitHintPaint.textSize
+                val prevAlign = splitHintPaint.textAlign
+                val prevType = splitHintPaint.typeface
+                splitHintPaint.color = if (badge == "半") 0xFF174EA6.toInt() else 0xFFB06000.toInt()
+                splitHintPaint.alpha = 230
+                splitHintPaint.textSize = 7.5f * density
+                splitHintPaint.textAlign = Paint.Align.RIGHT
+                splitHintPaint.typeface = Typeface.DEFAULT_BOLD
+                canvas.drawText(badge, col.colRight - 2f * density, botTop + 7.5f * density, splitHintPaint)
+                splitHintPaint.color = prevColor
+                splitHintPaint.alpha = prevAlpha
+                splitHintPaint.textSize = prevSize
+                splitHintPaint.textAlign = prevAlign
+                splitHintPaint.typeface = prevType
+            }
         }
 
         // Bold vertical `|` dividers strictly inside the TOP reading zone.

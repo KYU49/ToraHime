@@ -46,5 +46,17 @@
             android:label="フリックの歪み自動調整"
             android:windowSoftInputMode="adjustResize" />
 
+        <activity
+            android:name=".settings.UserDictionaryActivity"
+            android:exported="false"
+            android:label="ユーザー辞書（Mozc形式）"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".settings.SymbolWidthSettingsActivity"
+            android:exported="false"
+            android:label="記号の半角・全角設定"
+            android:windowSoftInputMode="adjustResize" />
+
     </application>
 </manifest>

@@ -1,9 +1,10 @@
 pub mod distortion;
+mod en_vocab;
 pub mod glide;
 pub mod presets;
 pub mod schema;
 
-pub use distortion::{CalibrationStroke, DistortionProfile, KeyDistortion, KeyPolygon};
+pub use distortion::{CalibrationStroke, DistortionProfile, KeyDistortion, KeyDistortionDelta, KeyPolygon};
 pub use glide::{GlideCandidate, GlideDecoder, LanguageHint, TouchPoint};
 pub use presets::{compact_qwerty_layout, default_12key_en_layout, default_12key_layout, default_qwerty_layout};
 pub use schema::{
@@ -365,5 +366,61 @@ mod tests {
         }
         assert_eq!(cycle_kana_modifier('a'), Some('A'));
         assert_eq!(cycle_kana_modifier('Z'), Some('z'));
+    }
+
+    #[test]
+    fn test_glide_decodes_answer_as_english() {
+        let mgr = LayoutManager::default();
+        let pts_for = |word: &str| -> Vec<TouchPoint> {
+            word.chars()
+                .enumerate()
+                .map(|(i, ch)| {
+                    let k = mgr.qwerty.find_key(&ch.to_string()).unwrap();
+                    TouchPoint {
+                        x: k.rect.cx(),
+                        y: k.rect.cy(),
+                        t_ms: (i * 50) as f32,
+                    }
+                })
+                .collect()
+        };
+        let cands = mgr.glide.decode(&pts_for("answer"), 5);
+        assert!(!cands.is_empty());
+        assert_eq!(cands[0].text, "answer", "got {cands:?}");
+        assert_eq!(cands[0].lang, LanguageHint::English, "got {cands:?}");
+    }
+
+    #[test]
+    fn test_non_destructive_adaptive_delta() {
+        let l12 = default_12key_layout();
+        let ka = l12.find_key("ka").unwrap();
+        let mut prof = DistortionProfile::new(&l12.id);
+        let mut base = KeyDistortion::default();
+        base.center_offset = [0.02, -0.01];
+        base.rotation_rad = 0.15;
+        prof.set_key("ka", base.clone());
+
+        for _ in 0..10 {
+            prof.record_confirmed_stroke(
+                &l12,
+                "ka",
+                ka.rect.cx() + 0.05,
+                ka.rect.cy() + 0.02,
+                FlickDirection::Right,
+                0.09,
+                0.03,
+            );
+        }
+        // Baseline `per_key` MUST remain completely untouched!
+        assert_eq!(prof.per_key.get("ka").unwrap(), &base);
+        // Effective key reflects learned delta!
+        let eff = prof.effective_key("ka");
+        assert!(eff.center_offset[0] > base.center_offset[0], "eff={eff:?}");
+        assert!(prof.adaptive_delta.get("ka").unwrap().sample_count == 10);
+
+        // Resetting adaptation restores exact baseline.
+        prof.reset_adaptation();
+        assert!(prof.adaptive_delta.is_empty());
+        assert_eq!(prof.effective_key("ka"), base);
     }
 }

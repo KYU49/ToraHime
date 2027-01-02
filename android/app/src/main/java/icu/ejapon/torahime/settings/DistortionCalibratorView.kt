@@ -56,6 +56,7 @@ class DistortionCalibratorView(context: Context) : View(context) {
     private var adaptiveEnabled: Boolean = true
     private var learningRate: Float = 0.08f
     private val perKey = LinkedHashMap<String, KeyDistortionData>()
+    private var adaptiveDeltaJson: JSONObject? = null
 
     private var selectedKeyId: String = "ka"
     private var dragMode: DragMode = DragMode.NONE
@@ -174,9 +175,11 @@ class DistortionCalibratorView(context: Context) : View(context) {
 
     fun loadDistortionJson(jsonStr: String) {
         perKey.clear()
+        adaptiveDeltaJson = null
         val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
         adaptiveEnabled = obj.optBoolean("adaptive_enabled", true)
         learningRate = obj.optDouble("learning_rate", 0.08).toFloat()
+        adaptiveDeltaJson = obj.optJSONObject("adaptive_delta")?.let { JSONObject(it.toString()) }
         val pk = obj.optJSONObject("per_key") ?: return
         val keys = pk.keys()
         while (keys.hasNext()) {
@@ -226,6 +229,7 @@ class DistortionCalibratorView(context: Context) : View(context) {
             put("adaptive_enabled", adaptiveEnabled)
             put("learning_rate", learningRate.toDouble())
             put("per_key", pk)
+            adaptiveDeltaJson?.let { put("adaptive_delta", JSONObject(it.toString())) }
         }.toString(2)
     }
 

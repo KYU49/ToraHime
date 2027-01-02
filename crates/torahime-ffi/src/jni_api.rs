@@ -20,30 +20,27 @@ static REFINE_CANCEL: AtomicBool = AtomicBool::new(false);
 fn with_engine<R>(default: R, f: impl FnOnce(&mut ToraHimeEngine) -> R) -> R {
     let lock = ENGINE.get_or_init(|| Mutex::new(ToraHimeEngine::new_fallback()));
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lock.lock().ok().map(|mut guard| f(&mut guard))
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
     }))
-    .ok()
-    .flatten()
     .unwrap_or(default)
 }
 
 fn with_layout_read<R>(default: R, f: impl FnOnce(&LayoutManager) -> R) -> R {
     let lock = LAYOUT_STATE.get_or_init(|| RwLock::new(LayoutManager::default()));
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lock.read().ok().map(|guard| f(&guard))
+        let guard = lock.read().unwrap_or_else(|e| e.into_inner());
+        f(&guard)
     }))
-    .ok()
-    .flatten()
     .unwrap_or(default)
 }
 
 fn with_layout_write<R>(default: R, f: impl FnOnce(&mut LayoutManager) -> R) -> R {
     let lock = LAYOUT_STATE.get_or_init(|| RwLock::new(LayoutManager::default()));
     catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lock.write().ok().map(|mut guard| f(&mut guard))
+        let mut guard = lock.write().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
     }))
-    .ok()
-    .flatten()
     .unwrap_or(default)
 }
 
@@ -758,5 +755,108 @@ pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_load
             JNI_FALSE
         }
     })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_resetDistortionAdaptation(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_layout_write("{}".to_string(), |lay| {
+        lay.distortion_12key.reset_adaptation();
+        lay.distortion_12key
+            .to_json_pretty()
+            .unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setUserDictTsv(
+    mut env: JNIEnv,
+    _class: JClass,
+    tsv: JString,
+) -> jint {
+    let t = jstr_in(&mut env, &tsv);
+    with_engine(0, |eng| eng.mitsume.user_lexicon.import_mozc_tsv(&t) as jint)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getUserDictTsv(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine(String::new(), |eng| eng.mitsume.user_lexicon.export_mozc_tsv());
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setSymbolWidthConfigJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    json: JString,
+) -> jboolean {
+    let j = jstr_in(&mut env, &json);
+    with_engine(JNI_FALSE, |eng| {
+        if let Ok(cfg) = torahime_core::SymbolWidthConfig::from_json(&j) {
+            eng.symbol_width = cfg;
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getSymbolWidthConfigJson(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| {
+        eng.symbol_width
+            .to_json_pretty()
+            .unwrap_or_else(|_| "{}".into())
+    });
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_applySymbolWidth(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+    state: JString,
+) -> jstring {
+    let txt = jstr_in(&mut env, &text);
+    let st_s = jstr_in(&mut env, &state);
+    let st = torahime_core::InputState::from_str_name(&st_s);
+    let out = with_engine(txt.clone(), |eng| eng.symbol_width.apply(&txt, st));
+    jstr_out(&mut env, out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_setTypoProfileJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    json: JString,
+) -> jboolean {
+    let j = jstr_in(&mut env, &json);
+    with_engine(JNI_FALSE, |eng| {
+        if let Ok(learner) = torahime_core::TypoLearner::from_json(&j) {
+            eng.typo_learner = learner;
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_icu_ejapon_torahime_nativebridge_ToraHimeNative_getTypoProfileJson(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = with_engine("{}".to_string(), |eng| eng.typo_learner.to_json());
+    jstr_out(&mut env, out)
 }
 

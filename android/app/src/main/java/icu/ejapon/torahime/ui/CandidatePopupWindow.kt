@@ -236,6 +236,7 @@ class CandidatePopupWindow(private val context: Context) {
 
         for (c in shown) {
             val isSelected = selectedSurface != null && c.text == selectedSurface
+            val badge = WidthBadgeClassifier.classify(c.text)
             val pill = TextView(context).apply {
                 text = c.text
                 textSize = 16.5f
@@ -245,13 +246,46 @@ class CandidatePopupWindow(private val context: Context) {
                 typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 setTextColor(if (isSelected) accentFg else fg)
                 background = RoundedPillDrawable(if (isSelected) accentBg else pillBg, pillRadius)
-                setPadding(padH, padV, padH, padV)
+                setPadding(padH, padV, if (badge != null) padH + dp(7f) else padH, padV)
                 setOnClickListener {
                     dismiss()
                     onSelected(c.text)
                 }
             }
-            wrap.addView(pill)
+            if (badge != null) {
+                val frame = android.widget.FrameLayout(context)
+                frame.addView(
+                    pill,
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                val badgeBgColor = if (badge == "半") 0xFFD2E3FC.toInt() else 0xFFFEEFC3.toInt()
+                val badgeFgColor = if (badge == "半") 0xFF174EA6.toInt() else 0xFFB06000.toInt()
+                val badgeTv = TextView(context).apply {
+                    text = badge
+                    textSize = 8.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(badgeFgColor)
+                    background = RoundedPillDrawable(badgeBgColor, dp(4f).toFloat())
+                    setPadding(dp(2.5f), dp(0.5f), dp(2.5f), dp(0.5f))
+                }
+                frame.addView(
+                    badgeTv,
+                    android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.END
+                    ).apply {
+                        topMargin = dp(2f)
+                        marginEnd = dp(2.5f)
+                    }
+                )
+                wrap.addView(frame)
+            } else {
+                wrap.addView(pill)
+            }
         }
 
         val scroll = ScrollView(context).apply {
@@ -270,15 +304,18 @@ class CandidatePopupWindow(private val context: Context) {
         )
         val h = root.measuredHeight.coerceAtMost(maxH)
 
+        if (!anchor.isAttachedToWindow || anchor.windowToken == null) return
         val loc = IntArray(2)
         anchor.getLocationOnScreen(loc)
         val x = ((dm.widthPixels - widthPx) / 2).coerceAtLeast(0)
         val y = (loc[1] - h - (4f * density).toInt()).coerceAtLeast(8)
 
-        popup = PopupWindow(root, widthPx, h, true).apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            isOutsideTouchable = true
-            showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+        runCatching {
+            popup = PopupWindow(root, widthPx, h, true).apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                isOutsideTouchable = true
+                showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+            }
         }
     }
 

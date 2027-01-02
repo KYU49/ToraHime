@@ -75,7 +75,16 @@ object ToraHimeNative {
     external fun getDistortionJson(): String
     external fun setDistortionJson(json: String): Boolean
     external fun resetDistortion(): String
+    external fun resetDistortionAdaptation(): String
     external fun getDistortionPolygonsJson(gridW: Int, gridH: Int): String
     external fun fitDistortionFromStrokesJson(strokesJson: String): String
     external fun decodeGlideJson(pointsJson: String): String
+
+    external fun setUserDictTsv(tsv: String): Int
+    external fun getUserDictTsv(): String
+    external fun setSymbolWidthConfigJson(json: String): Boolean
+    external fun getSymbolWidthConfigJson(): String
+    external fun applySymbolWidth(text: String, state: String): String
+    external fun setTypoProfileJson(json: String): Boolean
+    external fun getTypoProfileJson(): String
 }

@@ -77,6 +77,26 @@ class PrefsStore(private val context: Context) {
         get() = prefs.getString(KEY_CLIP_ENTRIES, null)
         set(value) = prefs.edit().putString(KEY_CLIP_ENTRIES, value).apply()
 
+    var distortionProfilesJson: String?
+        get() = prefs.getString(KEY_DISTORTION_PROFILES, null)
+        set(value) = prefs.edit().putString(KEY_DISTORTION_PROFILES, value).apply()
+
+    var userDictTsv: String
+        get() = prefs.getString(KEY_USER_DICT_TSV, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_USER_DICT_TSV, value).apply()
+
+    var symbolWidthConfigJson: String?
+        get() = prefs.getString(KEY_SYMBOL_WIDTH_JSON, null)
+        set(value) = prefs.edit().putString(KEY_SYMBOL_WIDTH_JSON, value).apply()
+
+    var typoProfileJson: String?
+        get() = prefs.getString(KEY_TYPO_PROFILE_JSON, null)
+        set(value) = prefs.edit().putString(KEY_TYPO_PROFILE_JSON, value).apply()
+
+    var frequentSymbolsJson: String?
+        get() = prefs.getString(KEY_FREQUENT_SYMBOLS_JSON, null)
+        set(value) = prefs.edit().putString(KEY_FREQUENT_SYMBOLS_JSON, value).apply()
+
     fun clipboardPolicy(): ClipboardPolicy = ClipboardPolicy(
         mode = clipboardLimitMode,
         retentionMinutes = clipboardRetentionMinutes,
@@ -103,13 +123,14 @@ class PrefsStore(private val context: Context) {
     }
 
     companion object {
-        private const val CURRENT_MIGRATION_VER = 1
+        private const val CURRENT_MIGRATION_VER = 2
         private const val KEY_MIGRATION_VER = "prefs_migration_ver"
         private const val KEY_MODE = "engine_mode"
         private const val KEY_QWERTY_PRESET = "qwerty_preset"
         private const val KEY_LAYOUT_12KEY = "layout_12key_json"
         private const val KEY_LAYOUT_QWERTY = "layout_qwerty_json"
         private const val KEY_DISTORTION = "distortion_12key_json"
+        private const val KEY_DISTORTION_PROFILES = "distortion_12key_profiles_json"
         private const val KEY_SHOW_WARPED = "show_warped_keycaps"
         private const val KEY_INCOGNITO = "incognito_mode"
         private const val KEY_CLIP_ENABLED = "clip_enabled"
@@ -117,5 +138,9 @@ class PrefsStore(private val context: Context) {
         private const val KEY_CLIP_RETENTION_MIN = "clip_retention_min"
         private const val KEY_CLIP_MAX_COUNT = "clip_max_count"
         private const val KEY_CLIP_ENTRIES = "clip_entries_json"
+        private const val KEY_USER_DICT_TSV = "user_dict_mozc_tsv"
+        private const val KEY_SYMBOL_WIDTH_JSON = "symbol_width_config_json"
+        private const val KEY_TYPO_PROFILE_JSON = "typo_profile_json"
+        private const val KEY_FREQUENT_SYMBOLS_JSON = "frequent_symbols_json"
     }
 }
