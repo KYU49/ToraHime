@@ -12,4 +12,6 @@
     <color name="th_pressed">#4E525B</color>
     <color name="th_glide_trail">#7FCFFF</color>
     <color name="th_popup_bg">#35363A</color>
+    <color name="th_drawer_bg">#24262A</color>
+    <color name="th_drawer_border">#3F424A</color>
 </resources>

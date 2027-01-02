@@ -3,17 +3,23 @@ package icu.ejapon.torahime.settings
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.RadioButton
@@ -23,8 +29,10 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.lifecycle.lifecycleScope
 import icu.ejapon.torahime.R
 import icu.ejapon.torahime.clipboard.ClipboardLimitMode
@@ -38,17 +46,47 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Clean, card-based settings home for 寅姫 (ToraHime):
- * - True Android 15 edge-to-edge layout
- * - Readiness banner refreshed in `onResume()`
- * - 1-tap recommended model bundle (Mitsume v1 Nano + Nagamochi v1 Q5_K_M); XSmall tucked into collapsed advanced section
- * - Dedicated visual sub-screens for flick slot editing and guided typing distortion auto-calibration
- * - Raw JSON layout editors tucked cleanly inside a collapsed advanced section
+ * Organized 7-category master-detail settings home for 寅姫 (ToraHime):
+ * - Left persistent icon rail (64dp) + category headings & live subtitles
+ * - Elevated right-peeking detail drawer that slides left over the headings on tap or swipe
+ * - Tap any icon while open to switch categories; Back button / ← / rightward swipe reveals headings
+ * - True Android 15 edge-to-edge layout via `EdgeToEdgeHelper`
  */
 class SettingsActivity : AppCompatActivity() {
 
+    enum class SettingsCategory(
+        val title: String,
+        val defaultSubtitle: String,
+        val iconRes: Int
+    ) {
+        SETUP("はじめに", "IME有効化・入力テスト", R.drawable.ic_settings_setup),
+        ENGINE("AI変換・モデル", "モデル取得・変換モード", R.drawable.ic_settings_engine),
+        FLICK("12キー・フリック", "空き枠・歪み自動調整", R.drawable.ic_settings_flick),
+        QWERTY("QWERTY・グラインド", "配列・数字行・なぞり入力", R.drawable.ic_settings_qwerty),
+        DICTIONARY("辞書・記号", "ユーザー辞書・追加辞書・半角全角", R.drawable.ic_settings_dictionary),
+        CLIPBOARD_PRIVACY("履歴・プライバシー", "クリップボード・シークレット", R.drawable.ic_settings_privacy),
+        ADVANCED("上級者向け", "配列JSON編集・アプリ情報", R.drawable.ic_settings_advanced)
+    }
+
+    private data class CategoryRowViews(
+        val root: LinearLayout,
+        val accentBar: View,
+        val iconPill: FrameLayout,
+        val iconView: ImageView,
+        val statusDot: View,
+        val headingCol: LinearLayout,
+        val titleView: TextView,
+        val subtitleView: TextView
+    )
+
     private lateinit var prefs: PrefsStore
     private lateinit var modelManager: ModelManager
+    private lateinit var railDrawer: SettingsRailDrawerLayout
+    private lateinit var drawerHeaderTitle: TextView
+    private lateinit var drawerHeaderSubtitle: TextView
+    private lateinit var peekVeil: View
+    private lateinit var handleChevron: TextView
+
     private lateinit var statusBanner: TextView
     private lateinit var modelCardsHost: LinearLayout
     private lateinit var bundleBtn: Button
@@ -58,8 +96,23 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var legacyDictCleanupBtn: Button
     private lateinit var warpedSwitch: Switch
 
+    private val categoryRows = LinkedHashMap<SettingsCategory, CategoryRowViews>()
+    private val categoryPages = LinkedHashMap<SettingsCategory, ScrollView>()
+    private val headingContainers = ArrayList<View>()
+    private var activeCategory: SettingsCategory = SettingsCategory.SETUP
+
+    private val backCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (::railDrawer.isInitialized && railDrawer.isDrawerOpen) {
+                railDrawer.setDrawerOpen(false, animate = true)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+
         prefs = PrefsStore(this)
         modelManager = ModelManager(this)
         ToraHimeNative.ensureLoaded()
@@ -85,47 +138,57 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val restoredCategory = savedInstanceState?.getString(STATE_CATEGORY)
+            ?.let { name -> SettingsCategory.entries.firstOrNull { it.name == name } }
+            ?: SettingsCategory.SETUP
+        val restoredOpen = savedInstanceState?.getBoolean(STATE_DRAWER_OPEN, false) ?: false
+
+        onBackPressedDispatcher.addCallback(this, backCallback)
+
+        railDrawer = SettingsRailDrawerLayout(this).apply {
             setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_bg))
-            val p = dp(16)
-            setPadding(p, dp(14), p, dp(32))
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
 
-        // Title
-        root.addView(TextView(this).apply {
-            text = getString(R.string.settings_title)
-            textSize = 23f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
-        })
-        root.addView(caption("Pure Rust + SIMD 日本語キーボード（torahime-engine / Mitsume / Nagamochi）"))
+        val menuPane = buildMenuPane()
+        val detailDrawer = buildDetailDrawer()
+        railDrawer.attachPanes(menuPane, detailDrawer)
 
-        // Readiness banner
-        statusBanner = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(14), dp(11), dp(14), dp(11))
+        railDrawer.onProgressChanged = { p ->
+            val headingAlpha = SettingsDrawerMath.headingAlphaForProgress(p)
+            val shiftX = -dp(12) * p
+            for (v in headingContainers) {
+                v.alpha = headingAlpha
+                v.translationX = shiftX
+            }
+            val scrim = SettingsDrawerMath.peekScrimAlphaForProgress(p)
+            peekVeil.alpha = 0.45f * scrim
+            handleChevron.alpha = 0.7f * scrim
         }
-        root.addView(statusBanner, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
-
-        addGettingStartedCard(root)
-        addRecommendedModelsCard(root)
-        addEngineModeCard(root)
-        addKeyboardCustomizeCard(root)
-        addHistoryPrivacyCard(root)
-        addClipboardCard(root)
-        addAdvancedJsonSection(root)
-
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_bg))
-            addView(root)
+        railDrawer.onDrawerStateChanged = { open ->
+            backCallback.isEnabled = open
+            if (!open) {
+                hideSoftKeyboard()
+            }
         }
-        setContentView(scroll)
-        EdgeToEdgeHelper.enable(this, scroll)
+
+        setContentView(railDrawer)
+        EdgeToEdgeHelper.enable(this, railDrawer)
+
+        selectCategory(restoredCategory, openDrawer = false)
+        railDrawer.setDrawerOpen(restoredOpen, animate = false)
+        backCallback.isEnabled = restoredOpen
+        railDrawer.onProgressChanged?.invoke(railDrawer.progress)
+        railDrawer.requestFocus()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_CATEGORY, activeCategory.name)
+        if (::railDrawer.isInitialized) {
+            outState.putBoolean(STATE_DRAWER_OPEN, railDrawer.isDrawerOpen)
+        }
     }
 
     override fun onResume() {
@@ -135,66 +198,447 @@ class SettingsActivity : AppCompatActivity() {
             warpedSwitch.isChecked = prefs.showWarpedKeycaps
         }
         refreshModelUi()
+        refreshCategorySubtitles()
     }
 
-    private fun refreshReadinessBanner() {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        val enabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
-        val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-            ?.startsWith("$packageName/") == true
-        val modelsReady = modelManager.isRecommendedReady()
+    private fun buildMenuPane(): LinearLayout {
+        headingContainers.clear()
+        categoryRows.clear()
 
-        val (msg, bg, fg) = when {
-            !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
-            !selected -> Triple("あと2ステップ：「キーボードを切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
-            !modelsReady -> Triple("軽量辞書は内蔵済みです！下のtorahime-engineスマホ推奨版（約45.5 MB）を入れると標準AI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
-            else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
+        val menuPane = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_bg))
         }
-        statusBanner.text = msg
-        statusBanner.setTextColor(fg)
-        statusBanner.background = EdgeToEdgeHelper.roundedCard(bg, dp(12).toFloat())
+
+        // Top app bar with ToraHime icon anchored to the 64dp left rail
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(64)
+            )
+        }
+        val logoSlot = FrameLayout(this).apply {
+            contentDescription = getString(R.string.settings_title)
+            setOnClickListener {
+                if (railDrawer.isDrawerOpen) {
+                    railDrawer.setDrawerOpen(false, animate = true)
+                }
+            }
+            addView(ImageView(this@SettingsActivity).apply {
+                setImageResource(R.drawable.ic_torahime_icon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+        }
+        topBar.addView(logoSlot, LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.MATCH_PARENT))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(58), 0)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = getString(R.string.settings_title)
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        titleCol.addView(TextView(this).apply {
+            text = "v${appVersionName()} • Pure Rust IME"
+            textSize = 11.5f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        topBar.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+        headingContainers.add(titleCol)
+        menuPane.addView(topBar)
+
+        menuPane.addView(View(this).apply {
+            setBackgroundColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_drawer_border))
+            alpha = 0.55f
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)).apply {
+            marginEnd = dp(52)
+        })
+
+        // Scrollable category rows
+        val listContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(24))
+        }
+        for (category in SettingsCategory.entries) {
+            val rowViews = buildCategoryRow(category)
+            categoryRows[category] = rowViews
+            headingContainers.add(rowViews.headingCol)
+            listContent.addView(rowViews.root)
+        }
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(listContent)
+        }
+        menuPane.addView(scroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+        return menuPane
     }
 
-    private fun addGettingStartedCard(parent: LinearLayout) {
-        val card = makeCard("1. はじめに")
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = "IMEを有効にする"
-            setOnClickListener { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        row.addView(Button(this).apply {
-            text = "キーボードを切替"
-            setOnClickListener {
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showInputMethodPicker()
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        card.addView(row)
+    private fun buildCategoryRow(category: SettingsCategory): CategoryRowViews {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(64)
+            isClickable = true
+            isFocusable = true
+            background = selectableItemBg()
+            setOnClickListener { selectCategory(category, openDrawer = true) }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
 
+        // Left 64dp icon rail slot
+        val iconSlot = FrameLayout(this)
+        val accentBar = View(this).apply {
+            background = EdgeToEdgeHelper.roundedCard(
+                ContextCompat.getColor(this@SettingsActivity, R.color.th_key_accent_fg),
+                dp(2).toFloat()
+            )
+            visibility = View.INVISIBLE
+        }
+        iconSlot.addView(accentBar, FrameLayout.LayoutParams(dp(3), dp(24), Gravity.START or Gravity.CENTER_VERTICAL))
+
+        val iconPill = FrameLayout(this)
+        val iconView = ImageView(this).apply {
+            setImageResource(category.iconRes)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        iconPill.addView(iconView, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        iconSlot.addView(iconPill, FrameLayout.LayoutParams(dp(44), dp(40), Gravity.CENTER))
+
+        val statusDot = View(this).apply {
+            background = EdgeToEdgeHelper.roundedCard(0xFFD97706.toInt(), dp(4).toFloat())
+            visibility = View.GONE
+        }
+        iconSlot.addView(
+            statusDot,
+            FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(12)
+                marginEnd = dp(9)
+            }
+        )
+        row.addView(iconSlot, LinearLayout.LayoutParams(dp(64), dp(64)))
+
+        // Right heading & live subtitle column (kept clear of the 52dp peeking drawer)
+        val headingCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(8), dp(58), dp(8))
+        }
+        val titleView = TextView(this).apply {
+            text = category.title
+            textSize = 15f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+        }
+        val subtitleView = TextView(this).apply {
+            text = category.defaultSubtitle
+            textSize = 11.5f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+        }
+        headingCol.addView(titleView)
+        headingCol.addView(subtitleView)
+        row.addView(headingCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        return CategoryRowViews(
+            root = row,
+            accentBar = accentBar,
+            iconPill = iconPill,
+            iconView = iconView,
+            statusDot = statusDot,
+            headingCol = headingCol,
+            titleView = titleView,
+            subtitleView = subtitleView
+        )
+    }
+
+    private fun buildDetailDrawer(): FrameLayout {
+        val drawerBg = ContextCompat.getColor(this, R.color.th_drawer_bg)
+        val drawerBorder = ContextCompat.getColor(this, R.color.th_drawer_border)
+        val drawerRoot = FrameLayout(this).apply {
+            background = EdgeToEdgeHelper.leftRoundedSheet(
+                fillColor = drawerBg,
+                radiusPx = dp(22).toFloat(),
+                strokeColor = drawerBorder,
+                strokePx = dp(1)
+            )
+        }
+
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+
+        // Sticky drawer header
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(60)
+            )
+        }
+        val backBtn = ImageView(this).apply {
+            setImageResource(R.drawable.ic_settings_back)
+            imageTintList = ColorStateList.valueOf(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            contentDescription = "見出しを表示"
+            isClickable = true
+            isFocusable = true
+            background = selectableItemBg(borderless = true)
+            setOnClickListener { railDrawer.setDrawerOpen(false, animate = true) }
+        }
+        header.addView(backBtn, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        val headerTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), 0, 0, 0)
+        }
+        drawerHeaderTitle = TextView(this).apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        drawerHeaderSubtitle = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        headerTextCol.addView(drawerHeaderTitle)
+        headerTextCol.addView(drawerHeaderSubtitle)
+        header.addView(headerTextCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        inner.addView(header)
+
+        inner.addView(View(this).apply {
+            setBackgroundColor(drawerBorder)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
+
+        // Keep all 7 pages alive so active downloads and form states survive category switches
+        val pagesContainer = FrameLayout(this)
+        categoryPages.clear()
+        for (category in SettingsCategory.entries) {
+            val page = buildCategoryPage(category)
+            page.visibility = if (category == activeCategory) View.VISIBLE else View.GONE
+            categoryPages[category] = page
+            pagesContainer.addView(page, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+        }
+        inner.addView(pagesContainer, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        drawerRoot.addView(inner, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Subtle veil over peeking drawer when retracted
+        peekVeil = View(this).apply {
+            setBackgroundColor(drawerBg)
+            alpha = 0.45f
+            isClickable = false
+            isFocusable = false
+        }
+        drawerRoot.addView(peekVeil, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+
+        // Left-edge drag handle pill + subtle chevron affordance
+        val subColor = ContextCompat.getColor(this, R.color.th_key_sub)
+        val handleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = false
+            isFocusable = false
+        }
+        val handlePill = View(this).apply {
+            background = EdgeToEdgeHelper.roundedCard(
+                ColorUtils.setAlphaComponent(subColor, 140),
+                dp(2).toFloat()
+            )
+        }
+        handleChevron = TextView(this).apply {
+            text = "‹"
+            textSize = 16f
+            setTextColor(subColor)
+            alpha = 0.7f
+            setPadding(dp(2), 0, 0, dp(2))
+        }
+        handleRow.addView(handlePill, LinearLayout.LayoutParams(dp(4), dp(44)))
+        handleRow.addView(handleChevron)
+        drawerRoot.addView(handleRow, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.START or Gravity.CENTER_VERTICAL
+        ).apply { marginStart = dp(4) })
+
+        return drawerRoot
+    }
+
+    private fun buildCategoryPage(category: SettingsCategory): ScrollView {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(14), dp(28))
+        }
+        when (category) {
+            SettingsCategory.SETUP -> populateSetupPage(body)
+            SettingsCategory.ENGINE -> populateEnginePage(body)
+            SettingsCategory.FLICK -> populateFlickPage(body)
+            SettingsCategory.QWERTY -> populateQwertyPage(body)
+            SettingsCategory.DICTIONARY -> populateDictionaryPage(body)
+            SettingsCategory.CLIPBOARD_PRIVACY -> populateClipboardPrivacyPage(body)
+            SettingsCategory.ADVANCED -> populateAdvancedPage(body)
+        }
+        return ScrollView(this).apply {
+            isFillViewport = true
+            addView(body)
+        }
+    }
+
+    private fun selectCategory(category: SettingsCategory, openDrawer: Boolean) {
+        if (activeCategory == SettingsCategory.SETUP && category != SettingsCategory.SETUP) {
+            hideSoftKeyboard()
+        }
+        activeCategory = category
+
+        val accentBg = ContextCompat.getColor(this, R.color.th_key_accent_bg)
+        val accentFg = ContextCompat.getColor(this, R.color.th_key_accent_fg)
+        val keyFg = ContextCompat.getColor(this, R.color.th_key_fg)
+        val subFg = ContextCompat.getColor(this, R.color.th_key_sub)
+
+        for ((cat, views) in categoryRows) {
+            val active = cat == category
+            views.accentBar.visibility = if (active) View.VISIBLE else View.INVISIBLE
+            views.iconPill.background = if (active) {
+                EdgeToEdgeHelper.roundedCard(accentBg, dp(12).toFloat())
+            } else {
+                null
+            }
+            views.iconView.imageTintList = ColorStateList.valueOf(if (active) accentFg else subFg)
+            views.titleView.setTextColor(if (active) accentFg else keyFg)
+            views.titleView.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        for ((cat, page) in categoryPages) {
+            page.visibility = if (cat == category) View.VISIBLE else View.GONE
+        }
+
+        if (::drawerHeaderTitle.isInitialized) {
+            drawerHeaderTitle.text = category.title
+        }
+        refreshCategorySubtitles()
+
+        if (openDrawer && ::railDrawer.isInitialized) {
+            railDrawer.setDrawerOpen(true, animate = true)
+        }
+    }
+
+    private fun populateSetupPage(parent: LinearLayout) {
+        statusBanner = TextView(this).apply {
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        parent.addView(statusBanner, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val setupCard = makeCard("初期セットアップ")
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(compactButton("IMEを有効にする") {
+            startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row.addView(compactButton("キーボード切替") {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showInputMethodPicker()
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        setupCard.addView(row)
+        parent.addView(setupCard, cardLayoutParams())
+
+        val testCard = makeCard("入力テスト")
         val testField = EditText(this).apply {
             hint = "ここで入力テストできます"
+            textSize = 14f
             setPadding(dp(12), dp(10), dp(12), dp(10))
             background = EdgeToEdgeHelper.roundedCard(
                 ContextCompat.getColor(this@SettingsActivity, R.color.th_bar_bg),
                 dp(10).toFloat()
             )
         }
-        card.addView(testField, LinearLayout.LayoutParams(
+        testCard.addView(testField, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
-
-        card.addView(caption("操作のヒント：左下の「あa」タップで12キー日本語⇄英語、長押しでQWERTYに切替できます。"))
-        parent.addView(card, cardLayoutParams())
+        ))
+        testCard.addView(caption("操作のヒント：左下の「あa」タップで12キー日本語⇄英語、長押しでQWERTYに切替できます。").apply {
+            setPadding(0, dp(8), 0, dp(2))
+        })
+        parent.addView(testCard, cardLayoutParams())
     }
 
-    private fun addRecommendedModelsCard(parent: LinearLayout) {
-        val card = makeCard("2. AI変換モデル（迷ったらtorahime-engine）")
-        card.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。スマホ標準は高速＆打ち間違い強化の「s8 Q4_K_M（約45.5 MB）」、精度優先なら「t12 Q3_K_M imatrix（約53.7 MB）」がおすすめです。12層基準版（Q5/Q4）やHybrid/Mitsume/Nagamochi用モデルは下の折りたたみにあります。"))
+    private fun populateEnginePage(parent: LinearLayout) {
+        val modeCard = makeCard("変換モード")
+        val rg = RadioGroup(this)
+        val current = prefs.engineMode
+        val idToMode = LinkedHashMap<Int, EngineMode>()
+        var initialId = -1
+        for (mode in EngineMode.entries) {
+            val btnId = View.generateViewId()
+            idToMode[btnId] = mode
+            if (mode == current) initialId = btnId
+            rg.addView(RadioButton(this).apply {
+                id = btnId
+                text = mode.displayLabel
+                textSize = 13.5f
+            })
+        }
+        if (initialId != -1) rg.check(initialId)
+        rg.setOnCheckedChangeListener { _, checkedId ->
+            val mode = idToMode[checkedId] ?: return@setOnCheckedChangeListener
+            prefs.engineMode = mode
+            if (ToraHimeNative.ensureLoaded()) {
+                ToraHimeNative.setMode(mode.wireName)
+            }
+            refreshCategorySubtitles()
+        }
+        modeCard.addView(rg)
+        parent.addView(modeCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
-        bundleBtn = Button(this).apply {
-            text = "スマホ推奨モデルをダウンロード（約45.5 MB）"
-            setOnClickListener { downloadRecommendedBundle() }
+        val modelCard = makeCard("AI変換モデル（迷ったらtorahime-engine）")
+        modelCard.addView(caption("約6.7 MBの軽量辞書（lexicon_lite.dict）はアプリに内蔵済みです。スマホ標準は高速＆打ち間違い強化の「s8 Q4_K_M（約45.5 MB）」、精度優先なら「t12 Q3_K_M imatrix（約53.7 MB）」がおすすめです。12層基準版（Q5/Q4）やHybrid/Mitsume/Nagamochi用モデルは下の折りたたみにあります。"))
+
+        bundleBtn = compactButton("スマホ推奨モデルをダウンロード（約45.5 MB）") {
+            downloadRecommendedBundle()
         }
         bundleStatus = TextView(this).apply {
             textSize = 12f
@@ -205,55 +649,51 @@ class SettingsActivity : AppCompatActivity() {
             max = 100
             visibility = View.GONE
         }
-        legacyDictCleanupBtn = Button(this).apply {
-            text = "旧フル辞書(約151 MB)を削除して空き容量を確保"
-            visibility = View.GONE
-            setOnClickListener {
-                lifecycleScope.launch(Dispatchers.IO) {
-                    val freedBytes = modelManager.deleteLegacyFullLexicon()
-                    val lite = modelManager.ensureBundledLiteLexicon()
-                    if (ToraHimeNative.ensureLoaded()) {
-                        val mDir = modelManager.findBestMitsumeDir()
-                        if (mDir != null) {
-                            ToraHimeNative.loadMitsume(mDir.absolutePath)
-                        } else if (lite != null) {
-                            ToraHimeNative.loadLexicon(lite.absolutePath)
-                        }
-                    }
-                    val freedMb = freedBytes / (1024L * 1024L)
-                    withContext(Dispatchers.Main) {
-                        toast("旧フル辞書を削除しました（約${freedMb} MB解放）")
-                        refreshModelUi()
+        legacyDictCleanupBtn = compactButton("旧フル辞書(約151 MB)を削除して空き容量を確保") {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val freedBytes = modelManager.deleteLegacyFullLexicon()
+                val lite = modelManager.ensureBundledLiteLexicon()
+                if (ToraHimeNative.ensureLoaded()) {
+                    val mDir = modelManager.findBestMitsumeDir()
+                    if (mDir != null) {
+                        ToraHimeNative.loadMitsume(mDir.absolutePath)
+                    } else if (lite != null) {
+                        ToraHimeNative.loadLexicon(lite.absolutePath)
                     }
                 }
+                val freedMb = freedBytes / (1024L * 1024L)
+                withContext(Dispatchers.Main) {
+                    toast("旧フル辞書を削除しました（約${freedMb} MB解放）")
+                    refreshModelUi()
+                    refreshCategorySubtitles()
+                }
             }
+        }.apply {
+            visibility = View.GONE
         }
-        card.addView(bundleBtn, LinearLayout.LayoutParams(
+        modelCard.addView(bundleBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
-        card.addView(bundleStatus)
-        card.addView(bundleBar)
-        card.addView(legacyDictCleanupBtn, LinearLayout.LayoutParams(
+        ).apply { topMargin = dp(6) })
+        modelCard.addView(bundleStatus)
+        modelCard.addView(bundleBar)
+        modelCard.addView(legacyDictCleanupBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(6) })
 
-        modelCardsHost = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        card.addView(modelCardsHost, LinearLayout.LayoutParams(
+        modelCardsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        modelCard.addView(modelCardsHost, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
-        // Collapsed advanced / alternate model section (12-layer Q5/Q4 / Mitsume / Nagamochi)
         val advToggle = TextView(this).apply {
             text = "▶ 上級者向け・代替モデル（12層 Q5/Q4 / Mitsume / Nagamochi）"
-            textSize = 13f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
-            setPadding(dp(2), dp(12), dp(2), dp(4))
+            setPadding(dp(2), dp(10), dp(2), dp(4))
         }
         advancedModelHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -268,11 +708,456 @@ class SettingsActivity : AppCompatActivity() {
                 "▶ 上級者向け・代替モデル（12層 Q5/Q4 / Mitsume / Nagamochi）"
             }
         }
-        card.addView(advToggle)
-        card.addView(advancedModelHost)
+        modelCard.addView(advToggle)
+        modelCard.addView(advancedModelHost)
 
-        parent.addView(card, cardLayoutParams())
+        parent.addView(modelCard, cardLayoutParams())
         refreshModelUi()
+    }
+
+    private fun populateFlickPage(parent: LinearLayout) {
+        val distortionCard = makeCard("歪みと見た目")
+        warpedSwitch = Switch(this).apply {
+            text = "キーボードに歪んだ枠と文字の傾きを表示"
+            textSize = 13.5f
+            isChecked = prefs.showWarpedKeycaps
+            setPadding(0, dp(4), 0, dp(6))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.showWarpedKeycaps = checked
+                refreshCategorySubtitles()
+            }
+        }
+        distortionCard.addView(warpedSwitch)
+        distortionCard.addView(menuRow(
+            title = "フリックの歪み自動調整",
+            subtitle = "名前付きパターン管理・自動計測・元の測定値を上書きしない自動最適化"
+        ) {
+            startActivity(Intent(this, DistortionCalibratorActivity::class.java))
+        })
+        parent.addView(distortionCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val slotCard = makeCard("キー割り当て")
+        slotCard.addView(menuRow(
+            title = "フリックの空き枠カスタム",
+            subtitle = "空いているフリック方向に記号や文字を視覚的に割り当て"
+        ) {
+            startActivity(Intent(this, FlickSlotEditorActivity::class.java))
+        })
+        parent.addView(slotCard, cardLayoutParams())
+    }
+
+    private fun populateQwertyPage(parent: LinearLayout) {
+        val layoutCard = makeCard("配列とキー表示")
+        layoutCard.addView(caption("QWERTY 配列プリセット"))
+        val presetNames = listOf(
+            "標準 QWERTY（4段）",
+            "ワイドスペース QWERTY（4段）",
+            "PC JIS フル配列（@ [ ; : ] 表出し）",
+            "PC US フル配列（英語 ANSI 表出し）"
+        )
+        val presetFiles = listOf(
+            "default_qwerty.json",
+            "compact_qwerty.json",
+            "pc_jis_qwerty.json",
+            "pc_us_qwerty.json"
+        )
+        val styleEntries = QwertySymbolStyle.entries
+        lateinit var symbolStyleSpinner: Spinner
+        val spinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, presetNames)
+            val idx = presetFiles.indexOf(prefs.activeQwertyPreset).coerceAtLeast(0)
+            setSelection(idx)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = presetFiles[pos]
+                    if (prefs.activeQwertyPreset != chosen) {
+                        prefs.activeQwertyPreset = chosen
+                        prefs.customQwertyLayoutJson = null
+                        val json = prefs.loadQwertyLayoutJson()
+                        ToraHimeNative.setLayoutJson("qwerty", json)
+                        val autoStyle = when (chosen) {
+                            "pc_jis_qwerty.json" -> QwertySymbolStyle.JIS
+                            "pc_us_qwerty.json" -> QwertySymbolStyle.US
+                            else -> null
+                        }
+                        if (autoStyle != null && prefs.qwertySymbolStyle != autoStyle) {
+                            prefs.qwertySymbolStyle = autoStyle
+                            symbolStyleSpinner.setSelection(styleEntries.indexOf(autoStyle))
+                        }
+                        refreshCategorySubtitles()
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        layoutCard.addView(spinner)
+
+        layoutCard.addView(caption("QWERTY 記号・長押し配列").apply { setPadding(0, dp(8), 0, dp(2)) })
+        symbolStyleSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                styleEntries.map { it.displayLabel }
+            )
+            setSelection(styleEntries.indexOf(prefs.qwertySymbolStyle).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = styleEntries[pos]
+                    if (prefs.qwertySymbolStyle != chosen) {
+                        prefs.qwertySymbolStyle = chosen
+                        refreshCategorySubtitles()
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        layoutCard.addView(symbolStyleSpinner)
+        layoutCard.addView(caption("通常キーの長押し記号と ?123 記号画面の両方に反映されます"))
+
+        layoutCard.addView(caption("QWERTY 数字行の表示").apply { setPadding(0, dp(6), 0, dp(2)) })
+        val numModeEntries = QwertyNumberRowMode.entries
+        val numRowSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                numModeEntries.map { it.displayLabel }
+            )
+            setSelection(numModeEntries.indexOf(prefs.qwertyNumberRowMode).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = numModeEntries[pos]
+                    if (prefs.qwertyNumberRowMode != chosen) {
+                        prefs.qwertyNumberRowMode = chosen
+                        refreshCategorySubtitles()
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        layoutCard.addView(numRowSpinner)
+
+        layoutCard.addView(Switch(this).apply {
+            text = "左下「あa」で英日切替（オフで12キーに戻る）"
+            textSize = 13.5f
+            isChecked = prefs.qwertyGlobeSwitchesLang
+            setPadding(0, dp(10), 0, dp(4))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.qwertyGlobeSwitchesLang = checked
+            }
+        })
+        parent.addView(layoutCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val glideCard = makeCard("グラインド入力")
+        fun syncGlideCfg() {
+            if (ToraHimeNative.ensureLoaded()) {
+                ToraHimeNative.setGlideConfigJson(prefs.glideConfigJson())
+            }
+        }
+        glideCard.addView(Switch(this).apply {
+            text = "グラインド入力時に半角スペースを自動挿入"
+            textSize = 13.5f
+            isChecked = prefs.glideAutoSpace
+            setPadding(0, dp(4), 0, dp(6))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.glideAutoSpace = checked
+                syncGlideCfg()
+            }
+        })
+        glideCard.addView(Switch(this).apply {
+            text = "グラインド入力時に最初の単語を自動大文字化"
+            textSize = 13.5f
+            isChecked = prefs.glideAutoCapitalize
+            setPadding(0, dp(4), 0, dp(6))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.glideAutoCapitalize = checked
+                syncGlideCfg()
+            }
+        })
+        glideCard.addView(Switch(this).apply {
+            text = "グラインド入力時は⌫で単語ごとに削除"
+            textSize = 13.5f
+            isChecked = prefs.glideBackspaceDeleteWord
+            setPadding(0, dp(4), 0, dp(4))
+            setOnCheckedChangeListener { _, checked ->
+                prefs.glideBackspaceDeleteWord = checked
+                syncGlideCfg()
+            }
+        })
+        parent.addView(glideCard, cardLayoutParams())
+    }
+
+    private fun populateDictionaryPage(parent: LinearLayout) {
+        val dictCard = makeCard("辞書管理")
+        dictCard.addView(menuRow(
+            title = "ユーザー辞書（Mozc形式・抑制単語対応）",
+            subtitle = "単語の登録・TSV/ZIP/SKK入出力・誤変換候補の抑制単語設定"
+        ) {
+            startActivity(Intent(this, UserDictionaryActivity::class.java))
+        })
+        dictCard.addView(menuRow(
+            title = "追加辞書（ゲーム・ミーム・Wikipedia新語等）",
+            subtitle = "ダウンロード・定期自動更新・ローカル/URL追加・有効/無効切替"
+        ) {
+            startActivity(Intent(this, AddonDictionaryActivity::class.java))
+        })
+        parent.addView(dictCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val symbolCard = makeCard("記号の入力形式")
+        symbolCard.addView(menuRow(
+            title = "記号の半角・全角設定（Mozc形式）",
+            subtitle = "変換中・変換前・英語時ごとに全角/半角/記憶/そのままを細かく設定"
+        ) {
+            startActivity(Intent(this, SymbolWidthSettingsActivity::class.java))
+        })
+        parent.addView(symbolCard, cardLayoutParams())
+    }
+
+    private fun populateClipboardPrivacyPage(parent: LinearLayout) {
+        val clipCard = makeCard("クリップボード履歴")
+        val clipStore = ClipboardStore(this, prefs)
+
+        clipCard.addView(Switch(this).apply {
+            text = "クリップボード履歴を保存"
+            textSize = 13.5f
+            isChecked = prefs.clipboardEnabled
+            setOnCheckedChangeListener { _, checked ->
+                prefs.clipboardEnabled = checked
+                refreshCategorySubtitles()
+            }
+        })
+
+        val modeGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        val rbDurationId = View.generateViewId()
+        val rbCountId = View.generateViewId()
+        modeGroup.addView(RadioButton(this).apply {
+            id = rbDurationId
+            text = "期間で保存"
+            textSize = 13f
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modeGroup.addView(RadioButton(this).apply {
+            id = rbCountId
+            text = "個数で制限"
+            textSize = 13f
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modeGroup.check(if (prefs.clipboardLimitMode == ClipboardLimitMode.DURATION) rbDurationId else rbCountId)
+        clipCard.addView(modeGroup)
+
+        val durLabels = listOf("1時間", "24時間", "7日間", "30日間")
+        val durValues = listOf(60L, 1440L, 10080L, 43200L)
+        val durRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        durRow.addView(TextView(this).apply {
+            text = "保存期間："
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+        })
+        durRow.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, durLabels)
+            setSelection(durValues.indexOf(prefs.clipboardRetentionMinutes).coerceAtLeast(1))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    prefs.clipboardRetentionMinutes = durValues[pos]
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        clipCard.addView(durRow)
+
+        val cntLabels = listOf("10件", "20件", "50件", "100件")
+        val cntValues = listOf(10, 20, 50, 100)
+        val cntRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        cntRow.addView(TextView(this).apply {
+            text = "保存件数："
+            textSize = 13f
+            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
+        })
+        cntRow.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, cntLabels)
+            setSelection(cntValues.indexOf(prefs.clipboardMaxCount).coerceAtLeast(1))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    prefs.clipboardMaxCount = cntValues[pos]
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        clipCard.addView(cntRow)
+
+        fun syncModeVisibility(mode: ClipboardLimitMode) {
+            durRow.visibility = if (mode == ClipboardLimitMode.DURATION) View.VISIBLE else View.GONE
+            cntRow.visibility = if (mode == ClipboardLimitMode.COUNT) View.VISIBLE else View.GONE
+        }
+        syncModeVisibility(prefs.clipboardLimitMode)
+        modeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val mode = if (checkedId == rbDurationId) ClipboardLimitMode.DURATION else ClipboardLimitMode.COUNT
+            prefs.clipboardLimitMode = mode
+            syncModeVisibility(mode)
+        }
+
+        clipCard.addView(caption("📌 ピン留めした項目は期間・個数制限の対象外となり長期保存されます。機密指定されたコピーやシークレットモード中は自動保存されません。"))
+
+        val clearRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        clearRow.addView(compactButton("ピン留め以外を消去") {
+            clipStore.clearUnpinned()
+            toast("ピン留め以外の履歴を消去しました")
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        clearRow.addView(compactButton("すべて消去") {
+            clipStore.clearAll()
+            toast("クリップボード履歴をすべて消去しました")
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        clipCard.addView(clearRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+        parent.addView(clipCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val privacyCard = makeCard("履歴とプライバシー")
+        privacyCard.addView(Switch(this).apply {
+            text = "シークレットモード（変換履歴を学習しない）"
+            textSize = 13.5f
+            isChecked = prefs.incognitoMode
+            setOnCheckedChangeListener { _, checked ->
+                prefs.incognitoMode = checked
+                if (ToraHimeNative.ensureLoaded()) {
+                    ToraHimeNative.setIncognito(checked)
+                }
+                refreshCategorySubtitles()
+            }
+        })
+        privacyCard.addView(compactButton("変換履歴とキャッシュを消去") {
+            if (ToraHimeNative.ensureLoaded()) {
+                ToraHimeNative.clearHistory()
+                toast("変換履歴とキャッシュを消去しました")
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+        parent.addView(privacyCard, cardLayoutParams())
+    }
+
+    private fun populateAdvancedPage(parent: LinearLayout) {
+        val jsonCard = makeCard("配列JSONの直接編集")
+        jsonCard.addView(caption("通常は各カテゴリの設定画面で十分です。配列データを直接インポート/編集したい場合のみ使ってください。"))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(compactButton("12キー JSON") {
+            openJsonEditor("12key")
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
+        row.addView(compactButton("QWERTY JSON") {
+            openJsonEditor("qwerty")
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
+        jsonCard.addView(row, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(4) })
+        parent.addView(jsonCard, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val infoCard = makeCard("アプリ情報")
+        infoCard.addView(caption("寅姫 (ToraHime) v${appVersionName()}"))
+        infoCard.addView(caption("パッケージ: $packageName"))
+        infoCard.addView(caption("ライセンス: GNU AGPL-3.0-or-later"))
+        infoCard.addView(caption("エンジン: Pure Rust + SIMD（torahime-engine / Mitsume / Nagamochi）"))
+        parent.addView(infoCard, cardLayoutParams())
+    }
+
+    private fun refreshReadinessBanner() {
+        val (enabled, selected, modelsReady) = readinessFlags()
+        val (msg, bg, fg) = when {
+            !enabled -> Triple("あと3ステップ：「IMEを有効にする」から寅姫をオンにしてください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
+            !selected -> Triple("あと2ステップ：「キーボード切替」から寅姫を選んでください", 0xFFFFF3CD.toInt(), 0xFF7A4F01.toInt())
+            !modelsReady -> Triple("軽量辞書は内蔵済みです！「AI変換・モデル」からスマホ推奨版（約45.5 MB）を入れると標準AI変換が有効になります", 0xFFD3E3FD.toInt(), 0xFF0B57D0.toInt())
+            else -> Triple("準備完了！下のテスト欄でリアルタイム変換を試せます", 0xFFD4EDDA.toInt(), 0xFF155724.toInt())
+        }
+        if (::statusBanner.isInitialized) {
+            statusBanner.text = msg
+            statusBanner.setTextColor(fg)
+            statusBanner.background = EdgeToEdgeHelper.roundedCard(bg, dp(12).toFloat())
+        }
+    }
+
+    private fun refreshCategorySubtitles() {
+        val (enabled, selected, modelsReady) = readinessFlags()
+        val activeSpec = modelManager.findActiveTorahimeEngineSpec(prefs.activeTorahimeEngineModelId)
+
+        val setupSub = when {
+            !enabled -> "IMEを有効にしてください"
+            !selected -> "キーボードを選択してください"
+            !modelsReady -> "モデル未取得（内蔵辞書のみ）"
+            else -> "準備完了"
+        }
+        val engineSub = "${prefs.engineMode.displayLabel}・${activeSpec?.title ?: "内蔵辞書のみ"}"
+        val flickSub = if (prefs.showWarpedKeycaps) "傾き表示オン・空き枠/歪み調整" else "空き枠・歪み自動調整"
+        val presetShort = when (prefs.activeQwertyPreset) {
+            "compact_qwerty.json" -> "ワイド4段"
+            "pc_jis_qwerty.json" -> "PC JIS"
+            "pc_us_qwerty.json" -> "PC US"
+            else -> "標準4段"
+        }
+        val qwertySub = "$presetShort・${prefs.qwertySymbolStyle.name}・数字:${prefs.qwertyNumberRowMode.displayLabel}"
+        val clipState = if (prefs.clipboardEnabled) "クリップ履歴オン" else "クリップ履歴オフ"
+        val privacySub = "$clipState・${if (prefs.incognitoMode) "シークレット中" else "学習オン"}"
+        val advancedSub = "配列JSON編集・v${appVersionName()}"
+
+        val subtitles = mapOf(
+            SettingsCategory.SETUP to setupSub,
+            SettingsCategory.ENGINE to engineSub,
+            SettingsCategory.FLICK to flickSub,
+            SettingsCategory.QWERTY to qwertySub,
+            SettingsCategory.DICTIONARY to SettingsCategory.DICTIONARY.defaultSubtitle,
+            SettingsCategory.CLIPBOARD_PRIVACY to privacySub,
+            SettingsCategory.ADVANCED to advancedSub
+        )
+
+        for ((cat, views) in categoryRows) {
+            views.subtitleView.text = subtitles[cat] ?: cat.defaultSubtitle
+            when (cat) {
+                SettingsCategory.SETUP -> {
+                    val needsIme = !enabled || !selected
+                    views.statusDot.visibility = if (needsIme) View.VISIBLE else View.GONE
+                    views.statusDot.background = EdgeToEdgeHelper.roundedCard(0xFFD97706.toInt(), dp(4).toFloat())
+                }
+                SettingsCategory.ENGINE -> {
+                    views.statusDot.visibility = if (!modelsReady) View.VISIBLE else View.GONE
+                    views.statusDot.background = EdgeToEdgeHelper.roundedCard(0xFF1A73E8.toInt(), dp(4).toFloat())
+                }
+                else -> views.statusDot.visibility = View.GONE
+            }
+        }
+        if (::drawerHeaderSubtitle.isInitialized) {
+            drawerHeaderSubtitle.text = subtitles[activeCategory] ?: activeCategory.defaultSubtitle
+        }
+    }
+
+    private fun readinessFlags(): Triple<Boolean, Boolean, Boolean> {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        val enabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
+        val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            ?.startsWith("$packageName/") == true
+        val modelsReady = modelManager.isRecommendedReady()
+        return Triple(enabled, selected, modelsReady)
     }
 
     private fun refreshModelUi() {
@@ -312,7 +1197,7 @@ class SettingsActivity : AppCompatActivity() {
                 ContextCompat.getColor(this@SettingsActivity, R.color.th_bar_bg),
                 dp(10).toFloat()
             )
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(11), dp(9), dp(11), dp(9))
         }
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -320,20 +1205,20 @@ class SettingsActivity : AppCompatActivity() {
         }
         titleRow.addView(TextView(this).apply {
             text = "${spec.title}（${spec.sizeHint}）"
-            textSize = 14f
+            textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(TextView(this).apply {
             text = spec.roleBadge
-            textSize = 10.5f
+            textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_accent_fg))
             background = EdgeToEdgeHelper.roundedCard(
                 ContextCompat.getColor(this@SettingsActivity, R.color.th_key_accent_bg),
                 dp(8).toFloat()
             )
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setPadding(dp(7), dp(2), dp(7), dp(2))
         })
         box.addView(titleRow)
         box.addView(caption(spec.description))
@@ -346,7 +1231,7 @@ class SettingsActivity : AppCompatActivity() {
                 downloaded -> "状態：ダウンロード済み"
                 else -> "状態：未ダウンロード"
             }
-            textSize = 12f
+            textSize = 11.5f
             setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
         }
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -354,50 +1239,49 @@ class SettingsActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val actionBtn = Button(this).apply {
-            text = when {
-                isActive -> "再読み込み"
-                downloaded -> "このモデルを使う"
-                else -> "ダウンロード"
+        val actionLabel = when {
+            isActive -> "再読み込み"
+            downloaded -> "このモデルを使う"
+            else -> "ダウンロード"
+        }
+        lateinit var actionBtn: Button
+        actionBtn = compactButton(actionLabel) {
+            if (modelManager.isDownloaded(spec)) {
+                loadModelIntoNative(spec)
+                return@compactButton
             }
-            setOnClickListener {
-                if (modelManager.isDownloaded(spec)) {
-                    loadModelIntoNative(spec)
-                    return@setOnClickListener
+            actionBtn.isEnabled = false
+            bar.visibility = View.VISIBLE
+            lifecycleScope.launch {
+                val res = modelManager.download(spec) { file, pct ->
+                    runOnUiThread {
+                        status.text = "取得中：$file ($pct%)"
+                        bar.progress = pct
+                    }
                 }
-                isEnabled = false
-                bar.visibility = View.VISIBLE
-                lifecycleScope.launch {
-                    val res = modelManager.download(spec) { file, pct ->
-                        runOnUiThread {
-                            status.text = "取得中：$file ($pct%)"
-                            bar.progress = pct
-                        }
-                    }
-                    isEnabled = true
-                    bar.visibility = View.GONE
-                    res.onSuccess {
-                        loadModelIntoNative(spec)
-                        refreshModelUi()
-                        refreshReadinessBanner()
-                    }.onFailure { e ->
-                        status.text = "失敗：${e.message}"
-                        toast("ダウンロード失敗：${e.message}")
-                    }
+                actionBtn.isEnabled = true
+                bar.visibility = View.GONE
+                res.onSuccess {
+                    loadModelIntoNative(spec)
+                    refreshModelUi()
+                    refreshReadinessBanner()
+                    refreshCategorySubtitles()
+                }.onFailure { e ->
+                    status.text = "失敗：${e.message}"
+                    toast("ダウンロード失敗：${e.message}")
                 }
             }
         }
-        val delBtn = Button(this).apply {
-            text = "削除"
-            isEnabled = downloaded
-            setOnClickListener {
-                modelManager.delete(spec)
-                if (prefs.activeTorahimeEngineModelId == spec.id) {
-                    prefs.activeTorahimeEngineModelId = null
-                }
-                refreshModelUi()
-                refreshReadinessBanner()
+        val delBtn = compactButton("削除") {
+            modelManager.delete(spec)
+            if (prefs.activeTorahimeEngineModelId == spec.id) {
+                prefs.activeTorahimeEngineModelId = null
             }
+            refreshModelUi()
+            refreshReadinessBanner()
+            refreshCategorySubtitles()
+        }.apply {
+            isEnabled = downloaded
         }
         btnRow.addView(actionBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f).apply { marginEnd = dp(4) })
         btnRow.addView(delBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
@@ -450,6 +1334,7 @@ class SettingsActivity : AppCompatActivity() {
             bundleBar.visibility = View.GONE
             refreshModelUi()
             refreshReadinessBanner()
+            refreshCategorySubtitles()
             if (okAll) toast("スマホ推奨モデルの準備が完了しました！")
         }
     }
@@ -473,391 +1358,9 @@ class SettingsActivity : AppCompatActivity() {
                 toast(if (ok) "${spec.title} を読み込みました" else "${spec.title} の読み込みに失敗")
                 refreshModelUi()
                 refreshReadinessBanner()
+                refreshCategorySubtitles()
             }
         }
-    }
-
-    private fun addEngineModeCard(parent: LinearLayout) {
-        val card = makeCard("3. 変換モード")
-        val rg = RadioGroup(this)
-        val current = prefs.engineMode
-        val idToMode = LinkedHashMap<Int, EngineMode>()
-        var initialId = -1
-        for (mode in EngineMode.entries) {
-            val btnId = View.generateViewId()
-            idToMode[btnId] = mode
-            if (mode == current) initialId = btnId
-            val rb = RadioButton(this).apply {
-                id = btnId
-                text = mode.displayLabel
-            }
-            rg.addView(rb)
-        }
-        if (initialId != -1) rg.check(initialId)
-        rg.setOnCheckedChangeListener { _, checkedId ->
-            val mode = idToMode[checkedId] ?: return@setOnCheckedChangeListener
-            prefs.engineMode = mode
-            if (ToraHimeNative.ensureLoaded()) {
-                ToraHimeNative.setMode(mode.wireName)
-            }
-        }
-        card.addView(rg)
-        parent.addView(card, cardLayoutParams())
-    }
-
-    private fun addKeyboardCustomizeCard(parent: LinearLayout) {
-        val card = makeCard("4. キーボードのカスタマイズ")
-
-        card.addView(caption("QWERTY 配列プリセット"))
-        val presetNames = listOf(
-            "標準 QWERTY（4段）",
-            "ワイドスペース QWERTY（4段）",
-            "PC JIS フル配列（@ [ ; : ] 表出し）",
-            "PC US フル配列（英語 ANSI 表出し）"
-        )
-        val presetFiles = listOf(
-            "default_qwerty.json",
-            "compact_qwerty.json",
-            "pc_jis_qwerty.json",
-            "pc_us_qwerty.json"
-        )
-        val styleEntries = QwertySymbolStyle.entries
-        lateinit var symbolStyleSpinner: Spinner
-        val spinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, presetNames)
-            val idx = presetFiles.indexOf(prefs.activeQwertyPreset).coerceAtLeast(0)
-            setSelection(idx)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    val chosen = presetFiles[pos]
-                    if (prefs.activeQwertyPreset != chosen) {
-                        prefs.activeQwertyPreset = chosen
-                        prefs.customQwertyLayoutJson = null
-                        val json = prefs.loadQwertyLayoutJson()
-                        ToraHimeNative.setLayoutJson("qwerty", json)
-                        val autoStyle = when (chosen) {
-                            "pc_jis_qwerty.json" -> QwertySymbolStyle.JIS
-                            "pc_us_qwerty.json" -> QwertySymbolStyle.US
-                            else -> null
-                        }
-                        if (autoStyle != null && prefs.qwertySymbolStyle != autoStyle) {
-                            prefs.qwertySymbolStyle = autoStyle
-                            symbolStyleSpinner.setSelection(styleEntries.indexOf(autoStyle))
-                        }
-                    }
-                }
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
-        }
-        card.addView(spinner)
-
-        card.addView(caption("QWERTY 記号・長押し配列"))
-        symbolStyleSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@SettingsActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                styleEntries.map { it.displayLabel }
-            )
-            setSelection(styleEntries.indexOf(prefs.qwertySymbolStyle).coerceAtLeast(0))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    val chosen = styleEntries[pos]
-                    if (prefs.qwertySymbolStyle != chosen) {
-                        prefs.qwertySymbolStyle = chosen
-                    }
-                }
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
-        }
-        card.addView(symbolStyleSpinner)
-        card.addView(caption("通常キーの長押し記号と ?123 記号画面の両方に反映されます"))
-
-        card.addView(caption("QWERTY 数字行の表示"))
-        val numModeEntries = QwertyNumberRowMode.entries
-        val numRowSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@SettingsActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                numModeEntries.map { it.displayLabel }
-            )
-            setSelection(numModeEntries.indexOf(prefs.qwertyNumberRowMode).coerceAtLeast(0))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    val chosen = numModeEntries[pos]
-                    if (prefs.qwertyNumberRowMode != chosen) {
-                        prefs.qwertyNumberRowMode = chosen
-                    }
-                }
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
-        }
-        card.addView(numRowSpinner)
-
-        warpedSwitch = Switch(this).apply {
-            text = "キーボードに歪んだ枠と文字の傾きを表示"
-            isChecked = prefs.showWarpedKeycaps
-            setPadding(0, dp(10), 0, dp(6))
-            setOnCheckedChangeListener { _, checked -> prefs.showWarpedKeycaps = checked }
-        }
-        card.addView(warpedSwitch)
-
-        fun syncGlideCfg() {
-            if (ToraHimeNative.ensureLoaded()) {
-                ToraHimeNative.setGlideConfigJson(prefs.glideConfigJson())
-            }
-        }
-
-        card.addView(Switch(this).apply {
-            text = "グラインド入力時に半角スペースを自動挿入"
-            isChecked = prefs.glideAutoSpace
-            setPadding(0, dp(4), 0, dp(4))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.glideAutoSpace = checked
-                syncGlideCfg()
-            }
-        })
-        card.addView(Switch(this).apply {
-            text = "グラインド入力時に最初の単語を自動大文字化"
-            isChecked = prefs.glideAutoCapitalize
-            setPadding(0, dp(4), 0, dp(4))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.glideAutoCapitalize = checked
-                syncGlideCfg()
-            }
-        })
-        card.addView(Switch(this).apply {
-            text = "グラインド入力時は⌫で単語ごとに削除"
-            isChecked = prefs.glideBackspaceDeleteWord
-            setPadding(0, dp(4), 0, dp(4))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.glideBackspaceDeleteWord = checked
-                syncGlideCfg()
-            }
-        })
-        card.addView(Switch(this).apply {
-            text = "QWERTYの左下「あa」で英日切替（オフで12キーに戻る）"
-            isChecked = prefs.qwertyGlobeSwitchesLang
-            setPadding(0, dp(4), 0, dp(8))
-            setOnCheckedChangeListener { _, checked ->
-                prefs.qwertyGlobeSwitchesLang = checked
-            }
-        })
-
-        card.addView(menuRow(
-            title = "フリックの空き枠カスタム",
-            subtitle = "空いているフリック方向に記号や文字を視覚的に割り当て"
-        ) {
-            startActivity(Intent(this, FlickSlotEditorActivity::class.java))
-        })
-        card.addView(menuRow(
-            title = "フリックの歪み自動調整",
-            subtitle = "名前付きパターン管理・自動計測・元の測定値を上書きしない自動最適化"
-        ) {
-            startActivity(Intent(this, DistortionCalibratorActivity::class.java))
-        })
-        card.addView(menuRow(
-            title = "記号の半角・全角設定（Mozc形式）",
-            subtitle = "変換中・変換前・英語時ごとに全角/半角/記憶/そのままを細かく設定"
-        ) {
-            startActivity(Intent(this, SymbolWidthSettingsActivity::class.java))
-        })
-        card.addView(menuRow(
-            title = "ユーザー辞書（Mozc形式・抑制単語対応）",
-            subtitle = "単語の登録・TSV/ZIP/SKK入出力・誤変換候補の抑制単語設定"
-        ) {
-            startActivity(Intent(this, UserDictionaryActivity::class.java))
-        })
-        card.addView(menuRow(
-            title = "追加辞書（ゲーム・ミーム・Wikipedia新語等）",
-            subtitle = "ダウンロード・定期自動更新・ローカル/URL追加・有効/無効切替"
-        ) {
-            startActivity(Intent(this, AddonDictionaryActivity::class.java))
-        })
-
-        parent.addView(card, cardLayoutParams())
-    }
-
-    private fun addHistoryPrivacyCard(parent: LinearLayout) {
-        val card = makeCard("5. 履歴とプライバシー")
-        val incogSwitch = Switch(this).apply {
-            text = "シークレットモード（変換履歴を学習しない）"
-            isChecked = prefs.incognitoMode
-            setOnCheckedChangeListener { _, checked ->
-                prefs.incognitoMode = checked
-                if (ToraHimeNative.ensureLoaded()) {
-                    ToraHimeNative.setIncognito(checked)
-                }
-            }
-        }
-        card.addView(incogSwitch)
-        card.addView(Button(this).apply {
-            text = "変換履歴とキャッシュを消去"
-            setOnClickListener {
-                if (ToraHimeNative.ensureLoaded()) {
-                    ToraHimeNative.clearHistory()
-                    toast("変換履歴とキャッシュを消去しました")
-                }
-            }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
-        parent.addView(card, cardLayoutParams())
-    }
-
-    private fun addClipboardCard(parent: LinearLayout) {
-        val card = makeCard("6. クリップボード履歴")
-        val clipStore = ClipboardStore(this, prefs)
-
-        val enableSwitch = Switch(this).apply {
-            text = "クリップボード履歴を保存"
-            isChecked = prefs.clipboardEnabled
-            setOnCheckedChangeListener { _, checked -> prefs.clipboardEnabled = checked }
-        }
-        card.addView(enableSwitch)
-
-        val modeGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.HORIZONTAL
-            setPadding(0, dp(6), 0, dp(4))
-        }
-        val rbDurationId = View.generateViewId()
-        val rbCountId = View.generateViewId()
-        val rbDuration = RadioButton(this).apply {
-            id = rbDurationId
-            text = "期間で保存"
-        }
-        val rbCount = RadioButton(this).apply {
-            id = rbCountId
-            text = "個数で制限"
-        }
-        modeGroup.addView(rbDuration, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        modeGroup.addView(rbCount, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        modeGroup.check(if (prefs.clipboardLimitMode == ClipboardLimitMode.DURATION) rbDurationId else rbCountId)
-        card.addView(modeGroup)
-
-        val durLabels = listOf("1時間", "24時間", "7日間", "30日間")
-        val durValues = listOf(60L, 1440L, 10080L, 43200L)
-        val durRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        durRow.addView(TextView(this).apply {
-            text = "保存期間："
-            textSize = 13f
-            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
-        })
-        val durSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, durLabels)
-            val idx = durValues.indexOf(prefs.clipboardRetentionMinutes).coerceAtLeast(1)
-            setSelection(idx)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    prefs.clipboardRetentionMinutes = durValues[pos]
-                }
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
-        }
-        durRow.addView(durSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(durRow)
-
-        val cntLabels = listOf("10件", "20件", "50件", "100件")
-        val cntValues = listOf(10, 20, 50, 100)
-        val cntRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        cntRow.addView(TextView(this).apply {
-            text = "保存件数："
-            textSize = 13f
-            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
-        })
-        val cntSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, cntLabels)
-            val idx = cntValues.indexOf(prefs.clipboardMaxCount).coerceAtLeast(1)
-            setSelection(idx)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    prefs.clipboardMaxCount = cntValues[pos]
-                }
-                override fun onNothingSelected(p: AdapterView<*>?) = Unit
-            }
-        }
-        cntRow.addView(cntSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        card.addView(cntRow)
-
-        fun syncModeVisibility(mode: ClipboardLimitMode) {
-            durRow.visibility = if (mode == ClipboardLimitMode.DURATION) View.VISIBLE else View.GONE
-            cntRow.visibility = if (mode == ClipboardLimitMode.COUNT) View.VISIBLE else View.GONE
-        }
-        syncModeVisibility(prefs.clipboardLimitMode)
-
-        modeGroup.setOnCheckedChangeListener { _, checkedId ->
-            val mode = if (checkedId == rbDurationId) ClipboardLimitMode.DURATION else ClipboardLimitMode.COUNT
-            prefs.clipboardLimitMode = mode
-            syncModeVisibility(mode)
-        }
-
-        card.addView(caption("📌 ピン留めした項目は期間・個数制限の対象外となり長期保存されます。機密指定されたコピーやシークレットモード中は自動保存されません。"))
-
-        val clearRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        clearRow.addView(Button(this).apply {
-            text = "ピン留め以外を消去"
-            setOnClickListener {
-                clipStore.clearUnpinned()
-                toast("ピン留め以外の履歴を消去しました")
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        clearRow.addView(Button(this).apply {
-            text = "すべて消去"
-            setOnClickListener {
-                clipStore.clearAll()
-                toast("クリップボード履歴をすべて消去しました")
-            }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        card.addView(clearRow, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(4) })
-
-        parent.addView(card, cardLayoutParams())
-    }
-
-    private fun addAdvancedJsonSection(parent: LinearLayout) {
-        val toggle = TextView(this).apply {
-            text = "▶ 上級者向け設定（配列JSONを直接編集）"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
-            setPadding(dp(6), dp(14), dp(6), dp(8))
-        }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-            background = EdgeToEdgeHelper.roundedCard(
-                ContextCompat.getColor(this@SettingsActivity, R.color.th_key_bg),
-                dp(14).toFloat()
-            )
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        body.addView(caption("通常は上のカスタマイズ画面で十分です。配列データを直接インポート/編集したい場合のみ使ってください。"))
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = "12キー JSON"
-            setOnClickListener { openJsonEditor("12key") }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(4) })
-        row.addView(Button(this).apply {
-            text = "QWERTY JSON"
-            setOnClickListener { openJsonEditor("qwerty") }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(4) })
-        body.addView(row)
-
-        toggle.setOnClickListener {
-            val open = body.visibility != View.VISIBLE
-            body.visibility = if (open) View.VISIBLE else View.GONE
-            toggle.text = if (open) "▼ 上級者向け設定（配列JSONを直接編集）" else "▶ 上級者向け設定（配列JSONを直接編集）"
-        }
-        parent.addView(toggle)
-        parent.addView(body)
     }
 
     private fun openJsonEditor(kind: String) {
@@ -897,26 +1400,26 @@ class SettingsActivity : AppCompatActivity() {
                 ContextCompat.getColor(this@SettingsActivity, R.color.th_bar_bg),
                 dp(12).toFloat()
             )
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setOnClickListener { onClick() }
             val textCol = LinearLayout(this@SettingsActivity).apply { orientation = LinearLayout.VERTICAL }
             textCol.addView(TextView(this@SettingsActivity).apply {
                 text = title
-                textSize = 15f
+                textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
             })
             textCol.addView(TextView(this@SettingsActivity).apply {
                 text = subtitle
-                textSize = 12f
+                textSize = 11.5f
                 setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
             })
             addView(textCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(TextView(this@SettingsActivity).apply {
                 text = "›"
-                textSize = 24f
+                textSize = 22f
                 setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
-                setPadding(dp(8), 0, 0, 0)
+                setPadding(dp(6), 0, 0, 0)
             })
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -930,12 +1433,12 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             background = EdgeToEdgeHelper.roundedCard(
                 ContextCompat.getColor(this@SettingsActivity, R.color.th_key_bg),
-                dp(16).toFloat()
+                dp(14).toFloat()
             )
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             addView(TextView(this@SettingsActivity).apply {
                 text = title
-                textSize = 16.5f
+                textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_fg))
                 setPadding(0, 0, 0, dp(6))
@@ -943,14 +1446,48 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private fun compactButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        textSize = 12.5f
+        isAllCaps = false
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(dp(8), dp(8), dp(8), dp(8))
+        setOnClickListener { onClick() }
+    }
+
+    private fun selectableItemBg(borderless: Boolean = false) = run {
+        val outValue = TypedValue()
+        val attr = if (borderless) {
+            android.R.attr.selectableItemBackgroundBorderless
+        } else {
+            android.R.attr.selectableItemBackground
+        }
+        theme.resolveAttribute(attr, outValue, true)
+        ContextCompat.getDrawable(this, outValue.resourceId)
+    }
+
+    private fun hideSoftKeyboard() {
+        val target = currentFocus ?: railDrawer
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(target.windowToken, 0)
+        currentFocus?.clearFocus()
+        if (::railDrawer.isInitialized) {
+            railDrawer.requestFocus()
+        }
+    }
+
+    private fun appVersionName(): String =
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "0.1.0"
+
     private fun cardLayoutParams() = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT
-    ).apply { topMargin = dp(12) }
+    ).apply { topMargin = dp(10) }
 
     private fun caption(text: String): TextView = TextView(this).apply {
         this.text = text
-        textSize = 12.5f
+        textSize = 12f
         setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.th_key_sub))
         setPadding(0, dp(2), 0, dp(6))
     }
@@ -959,4 +1496,9 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    companion object {
+        private const val STATE_CATEGORY = "state_category"
+        private const val STATE_DRAWER_OPEN = "state_drawer_open"
+    }
 }
