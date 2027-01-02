@@ -54,6 +54,8 @@ fn main() {
             ("default_12key_en.json", torahime_layout::default_12key_en_layout()),
             ("default_qwerty.json", torahime_layout::default_qwerty_layout()),
             ("compact_qwerty.json", torahime_layout::compact_qwerty_layout()),
+            ("pc_jis_qwerty.json", torahime_layout::pc_jis_qwerty_layout()),
+            ("pc_us_qwerty.json", torahime_layout::pc_us_qwerty_layout()),
         ];
         for (name, spec) in presets {
             let path = out_dir.join(name);

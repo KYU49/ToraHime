@@ -31,6 +31,8 @@ import icu.ejapon.torahime.clipboard.ClipboardLimitMode
 import icu.ejapon.torahime.clipboard.ClipboardStore
 import icu.ejapon.torahime.model.EngineMode
 import icu.ejapon.torahime.nativebridge.ToraHimeNative
+import icu.ejapon.torahime.ui.QwertyNumberRowMode
+import icu.ejapon.torahime.ui.QwertySymbolStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -488,8 +490,20 @@ class SettingsActivity : AppCompatActivity() {
         val card = makeCard("4. キーボードのカスタマイズ")
 
         card.addView(caption("QWERTY 配列プリセット"))
-        val presetNames = listOf("標準 (日本語 / EN)", "ワイドスペース")
-        val presetFiles = listOf("default_qwerty.json", "compact_qwerty.json")
+        val presetNames = listOf(
+            "標準 QWERTY（4段）",
+            "ワイドスペース QWERTY（4段）",
+            "PC JIS フル配列（@ [ ; : ] 表出し）",
+            "PC US フル配列（英語 ANSI 表出し）"
+        )
+        val presetFiles = listOf(
+            "default_qwerty.json",
+            "compact_qwerty.json",
+            "pc_jis_qwerty.json",
+            "pc_us_qwerty.json"
+        )
+        val styleEntries = QwertySymbolStyle.entries
+        lateinit var symbolStyleSpinner: Spinner
         val spinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, presetNames)
             val idx = presetFiles.indexOf(prefs.activeQwertyPreset).coerceAtLeast(0)
@@ -502,12 +516,63 @@ class SettingsActivity : AppCompatActivity() {
                         prefs.customQwertyLayoutJson = null
                         val json = prefs.loadQwertyLayoutJson()
                         ToraHimeNative.setLayoutJson("qwerty", json)
+                        val autoStyle = when (chosen) {
+                            "pc_jis_qwerty.json" -> QwertySymbolStyle.JIS
+                            "pc_us_qwerty.json" -> QwertySymbolStyle.US
+                            else -> null
+                        }
+                        if (autoStyle != null && prefs.qwertySymbolStyle != autoStyle) {
+                            prefs.qwertySymbolStyle = autoStyle
+                            symbolStyleSpinner.setSelection(styleEntries.indexOf(autoStyle))
+                        }
                     }
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) = Unit
             }
         }
         card.addView(spinner)
+
+        card.addView(caption("QWERTY 記号・長押し配列"))
+        symbolStyleSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                styleEntries.map { it.displayLabel }
+            )
+            setSelection(styleEntries.indexOf(prefs.qwertySymbolStyle).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = styleEntries[pos]
+                    if (prefs.qwertySymbolStyle != chosen) {
+                        prefs.qwertySymbolStyle = chosen
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        card.addView(symbolStyleSpinner)
+        card.addView(caption("通常キーの長押し記号と ?123 記号画面の両方に反映されます"))
+
+        card.addView(caption("QWERTY 数字行の表示"))
+        val numModeEntries = QwertyNumberRowMode.entries
+        val numRowSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                numModeEntries.map { it.displayLabel }
+            )
+            setSelection(numModeEntries.indexOf(prefs.qwertyNumberRowMode).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    val chosen = numModeEntries[pos]
+                    if (prefs.qwertyNumberRowMode != chosen) {
+                        prefs.qwertyNumberRowMode = chosen
+                    }
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) = Unit
+            }
+        }
+        card.addView(numRowSpinner)
 
         warpedSwitch = Switch(this).apply {
             text = "キーボードに歪んだ枠と文字の傾きを表示"

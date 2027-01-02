@@ -215,10 +215,10 @@ pub fn default_qwerty_layout() -> KeyboardLayoutSpec {
         });
     }
 
-    // Row 1: A..L (9 keys centered with 0.05 margin) with Japanese keyboard symbols
+    // Row 1: A..L (9 keys centered with 0.05 margin) with JIS shifted 1..9 symbols
     let row1 = [
-        ("a", "@"), ("s", "#"), ("d", "¥"), ("f", "_"), ("g", "&"),
-        ("h", "ー"), ("j", "+"), ("k", "（"), ("l", "）"),
+        ("a", "!"), ("s", "\""), ("d", "#"), ("f", "$"), ("g", "%"),
+        ("h", "&"), ("j", "'"), ("k", "("), ("l", ")"),
     ];
     for (i, (ch, sym)) in row1.iter().enumerate() {
         keys.push(KeySpec {
@@ -245,8 +245,8 @@ pub fn default_qwerty_layout() -> KeyboardLayoutSpec {
         flick: None,
     });
     let row2 = [
-        ("z", "*"), ("x", "「"), ("c", "」"), ("v", "："), ("b", "；"),
-        ("n", "！"), ("m", "？"),
+        ("z", "-"), ("x", "@"), ("c", "["), ("v", "]"), ("b", ";"),
+        ("n", ":"), ("m", "/"),
     ];
     for (i, (ch, sym)) in row2.iter().enumerate() {
         keys.push(KeySpec {
@@ -385,6 +385,331 @@ pub fn compact_qwerty_layout() -> KeyboardLayoutSpec {
         }),
     });
     layout
+}
+
+fn push_qwerty_locked_row3(keys: &mut Vec<KeySpec>, rh: f32) {
+    keys.push(KeySpec {
+        id: "globe".to_string(),
+        label: "あa".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.0, rh * 3.0, 0.20, rh),
+        role: KeyRole::Globe,
+        tap: KeyAction::GlobeSwitch,
+        long_press: Some(KeyAction::CustomCommand("switch_12key".into())),
+        flick: None,
+    });
+    keys.push(KeySpec {
+        id: "symbols".to_string(),
+        label: "?123".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.20, rh * 3.0, 0.12, rh),
+        role: KeyRole::Symbols,
+        tap: KeyAction::OpenSymbols,
+        long_press: Some(KeyAction::OpenEmoji),
+        flick: None,
+    });
+    keys.push(KeySpec {
+        id: "comma".to_string(),
+        label: "、,".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.32, rh * 3.0, 0.10, rh),
+        role: KeyRole::Character,
+        tap: KeyAction::Text("、".into()),
+        long_press: t(","),
+        flick: None,
+    });
+    keys.push(KeySpec {
+        id: "space".to_string(),
+        label: "日本語 / EN".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.42, rh * 3.0, 0.28, rh),
+        role: KeyRole::Space,
+        tap: KeyAction::Space,
+        long_press: None,
+        flick: None,
+    });
+    keys.push(KeySpec {
+        id: "period".to_string(),
+        label: "。.".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.70, rh * 3.0, 0.10, rh),
+        role: KeyRole::Character,
+        tap: KeyAction::Text("。".into()),
+        long_press: t("."),
+        flick: None,
+    });
+    keys.push(KeySpec {
+        id: "enter".to_string(),
+        label: "⏎".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.80, rh * 3.0, 0.20, rh),
+        role: KeyRole::PrimaryAction,
+        tap: KeyAction::Enter,
+        long_press: None,
+        flick: None,
+    });
+}
+
+/// PC JIS full QWERTY preset exposing `@ [ ; : ] / \` directly on the main keyboard
+/// while keeping `あa` and `⏎` locked identically to 12-key.
+pub fn pc_jis_qwerty_layout() -> KeyboardLayoutSpec {
+    let mut keys = Vec::new();
+    let rh = 0.25f32;
+    let w12 = 1.0f32 / 12.0f32;
+
+    // Row 0: Q..P + @ + [
+    let row0_alpha = [
+        ("q", "1"), ("w", "2"), ("e", "3"), ("r", "4"), ("t", "5"),
+        ("y", "6"), ("u", "7"), ("i", "8"), ("o", "9"), ("p", "0"),
+    ];
+    for (i, (ch, digit)) in row0_alpha.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*ch).to_string(),
+            label: (*ch).to_string(),
+            sub_label: Some((*digit).to_string()),
+            rect: KeyRect::new(i as f32 * w12, 0.0, w12, rh),
+            role: KeyRole::Character,
+            tap: r(ch),
+            long_press: t(digit),
+            flick: None,
+        });
+    }
+    let row0_syms = [("at", "@", "`"), ("lbracket", "[", "{")];
+    for (j, (id, sym, sub)) in row0_syms.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*id).to_string(),
+            label: (*sym).to_string(),
+            sub_label: Some((*sub).to_string()),
+            rect: KeyRect::new((10 + j) as f32 * w12, 0.0, w12, rh),
+            role: KeyRole::Character,
+            tap: KeyAction::Text((*sym).into()),
+            long_press: t(sub),
+            flick: None,
+        });
+    }
+
+    // Row 1: A..L + ; + : + ]
+    let row1_alpha = [
+        ("a", "!"), ("s", "\""), ("d", "#"), ("f", "$"), ("g", "%"),
+        ("h", "&"), ("j", "'"), ("k", "("), ("l", ")"),
+    ];
+    for (i, (ch, sym)) in row1_alpha.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*ch).to_string(),
+            label: (*ch).to_string(),
+            sub_label: Some((*sym).to_string()),
+            rect: KeyRect::new(i as f32 * w12, rh, w12, rh),
+            role: KeyRole::Character,
+            tap: r(ch),
+            long_press: t(sym),
+            flick: None,
+        });
+    }
+    let row1_syms = [("semicolon", ";", "+"), ("colon", ":", "*"), ("rbracket", "]", "}")];
+    for (j, (id, sym, sub)) in row1_syms.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*id).to_string(),
+            label: (*sym).to_string(),
+            sub_label: Some((*sub).to_string()),
+            rect: KeyRect::new((9 + j) as f32 * w12, rh, w12, rh),
+            role: KeyRole::Character,
+            tap: KeyAction::Text((*sym).into()),
+            long_press: t(sub),
+            flick: None,
+        });
+    }
+
+    // Row 2: [⇧ 0.12] + Z..M + / + \ (9 keys, w = 0.76 / 9) + [⌫ 0.12]
+    keys.push(KeySpec {
+        id: "shift".to_string(),
+        label: "⇧".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.0, rh * 2.0, 0.12, rh),
+        role: KeyRole::Function,
+        tap: KeyAction::Shift,
+        long_press: None,
+        flick: None,
+    });
+    let w9 = 0.76f32 / 9.0f32;
+    let row2_alpha = [
+        ("z", "-"), ("x", "^"), ("c", "¥"), ("v", "="), ("b", "~"),
+        ("n", "|"), ("m", "・"),
+    ];
+    for (i, (ch, sym)) in row2_alpha.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*ch).to_string(),
+            label: (*ch).to_string(),
+            sub_label: Some((*sym).to_string()),
+            rect: KeyRect::new(0.12 + i as f32 * w9, rh * 2.0, w9, rh),
+            role: KeyRole::Character,
+            tap: r(ch),
+            long_press: t(sym),
+            flick: None,
+        });
+    }
+    let row2_syms = [("slash", "/", "?"), ("backslash", "\\", "_")];
+    for (j, (id, sym, sub)) in row2_syms.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*id).to_string(),
+            label: (*sym).to_string(),
+            sub_label: Some((*sub).to_string()),
+            rect: KeyRect::new(0.12 + (7 + j) as f32 * w9, rh * 2.0, w9, rh),
+            role: KeyRole::Character,
+            tap: KeyAction::Text((*sym).into()),
+            long_press: t(sub),
+            flick: None,
+        });
+    }
+    keys.push(KeySpec {
+        id: "backspace".to_string(),
+        label: "⌫".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.88, rh * 2.0, 0.12, rh),
+        role: KeyRole::Function,
+        tap: KeyAction::Backspace,
+        long_press: Some(KeyAction::CustomCommand("delete_word".into())),
+        flick: None,
+    });
+
+    push_qwerty_locked_row3(&mut keys, rh);
+
+    KeyboardLayoutSpec {
+        id: "pc_jis_qwerty".to_string(),
+        name: "PC JIS フル配列 (寅姫)".to_string(),
+        kind: KeyboardKind::QwertySeamless,
+        keys,
+    }
+}
+
+/// PC US ANSI full QWERTY preset exposing `[ ] ; ' \ - /` directly on the main keyboard
+/// while keeping `あa` and `⏎` locked identically to 12-key.
+pub fn pc_us_qwerty_layout() -> KeyboardLayoutSpec {
+    let mut keys = Vec::new();
+    let rh = 0.25f32;
+    let w12 = 1.0f32 / 12.0f32;
+
+    // Row 0: Q..P + [ + ]
+    let row0_alpha = [
+        ("q", "1"), ("w", "2"), ("e", "3"), ("r", "4"), ("t", "5"),
+        ("y", "6"), ("u", "7"), ("i", "8"), ("o", "9"), ("p", "0"),
+    ];
+    for (i, (ch, digit)) in row0_alpha.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*ch).to_string(),
+            label: (*ch).to_string(),
+            sub_label: Some((*digit).to_string()),
+            rect: KeyRect::new(i as f32 * w12, 0.0, w12, rh),
+            role: KeyRole::Character,
+            tap: r(ch),
+            long_press: t(digit),
+            flick: None,
+        });
+    }
+    let row0_syms = [("lbracket", "[", "{"), ("rbracket", "]", "}")];
+    for (j, (id, sym, sub)) in row0_syms.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*id).to_string(),
+            label: (*sym).to_string(),
+            sub_label: Some((*sub).to_string()),
+            rect: KeyRect::new((10 + j) as f32 * w12, 0.0, w12, rh),
+            role: KeyRole::Character,
+            tap: KeyAction::Text((*sym).into()),
+            long_press: t(sub),
+            flick: None,
+        });
+    }
+
+    // Row 1: A..L + ; + ' + \
+    let row1_alpha = [
+        ("a", "@"), ("s", "#"), ("d", "$"), ("f", "%"), ("g", "^"),
+        ("h", "&"), ("j", "*"), ("k", "("), ("l", ")"),
+    ];
+    for (i, (ch, sym)) in row1_alpha.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*ch).to_string(),
+            label: (*ch).to_string(),
+            sub_label: Some((*sym).to_string()),
+            rect: KeyRect::new(i as f32 * w12, rh, w12, rh),
+            role: KeyRole::Character,
+            tap: r(ch),
+            long_press: t(sym),
+            flick: None,
+        });
+    }
+    let row1_syms = [("semicolon", ";", ":"), ("apostrophe", "'", "\""), ("backslash", "\\", "|")];
+    for (j, (id, sym, sub)) in row1_syms.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*id).to_string(),
+            label: (*sym).to_string(),
+            sub_label: Some((*sub).to_string()),
+            rect: KeyRect::new((9 + j) as f32 * w12, rh, w12, rh),
+            role: KeyRole::Character,
+            tap: KeyAction::Text((*sym).into()),
+            long_press: t(sub),
+            flick: None,
+        });
+    }
+
+    // Row 2: [⇧ 0.12] + Z..M + - + / (9 keys, w = 0.76 / 9) + [⌫ 0.12]
+    keys.push(KeySpec {
+        id: "shift".to_string(),
+        label: "⇧".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.0, rh * 2.0, 0.12, rh),
+        role: KeyRole::Function,
+        tap: KeyAction::Shift,
+        long_press: None,
+        flick: None,
+    });
+    let w9 = 0.76f32 / 9.0f32;
+    let row2_alpha = [
+        ("z", "!"), ("x", "`"), ("c", "~"), ("v", "="), ("b", "+"),
+        ("n", "<"), ("m", ">"),
+    ];
+    for (i, (ch, sym)) in row2_alpha.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*ch).to_string(),
+            label: (*ch).to_string(),
+            sub_label: Some((*sym).to_string()),
+            rect: KeyRect::new(0.12 + i as f32 * w9, rh * 2.0, w9, rh),
+            role: KeyRole::Character,
+            tap: r(ch),
+            long_press: t(sym),
+            flick: None,
+        });
+    }
+    let row2_syms = [("minus", "-", "_"), ("slash", "/", "?")];
+    for (j, (id, sym, sub)) in row2_syms.iter().enumerate() {
+        keys.push(KeySpec {
+            id: (*id).to_string(),
+            label: (*sym).to_string(),
+            sub_label: Some((*sub).to_string()),
+            rect: KeyRect::new(0.12 + (7 + j) as f32 * w9, rh * 2.0, w9, rh),
+            role: KeyRole::Character,
+            tap: KeyAction::Text((*sym).into()),
+            long_press: t(sub),
+            flick: None,
+        });
+    }
+    keys.push(KeySpec {
+        id: "backspace".to_string(),
+        label: "⌫".to_string(),
+        sub_label: None,
+        rect: KeyRect::new(0.88, rh * 2.0, 0.12, rh),
+        role: KeyRole::Function,
+        tap: KeyAction::Backspace,
+        long_press: Some(KeyAction::CustomCommand("delete_word".into())),
+        flick: None,
+    });
+
+    push_qwerty_locked_row3(&mut keys, rh);
+
+    KeyboardLayoutSpec {
+        id: "pc_us_qwerty".to_string(),
+        name: "PC US フル配列 (寅姫)".to_string(),
+        kind: KeyboardKind::QwertySeamless,
+        keys,
+    }
 }
 
 /// Gboard-style 12-key English flick layout sharing identical locked bottom-left `あa` & `⏎` rects.

@@ -72,17 +72,23 @@ class ConversionStateParserTest {
         val l12EnFile = File("src/main/assets/layouts/default_12key_en.json")
         val lqFile = File("src/main/assets/layouts/default_qwerty.json")
         val lqcFile = File("src/main/assets/layouts/compact_qwerty.json")
+        val lpjFile = File("src/main/assets/layouts/pc_jis_qwerty.json")
+        val lpuFile = File("src/main/assets/layouts/pc_us_qwerty.json")
         assertTrue("missing default_12key.json asset", l12File.exists())
         assertTrue("missing default_12key_en.json asset", l12EnFile.exists())
         assertTrue("missing default_qwerty.json asset", lqFile.exists())
         assertTrue("missing compact_qwerty.json asset", lqcFile.exists())
+        assertTrue("missing pc_jis_qwerty.json asset", lpjFile.exists())
+        assertTrue("missing pc_us_qwerty.json asset", lpuFile.exists())
 
         val l12 = ConversionStateParser.parseLayout(l12File.readText())
         val l12En = ConversionStateParser.parseLayout(l12EnFile.readText())
         val lq = ConversionStateParser.parseLayout(lqFile.readText())
         val lqc = ConversionStateParser.parseLayout(lqcFile.readText())
+        val lpj = ConversionStateParser.parseLayout(lpjFile.readText())
+        val lpu = ConversionStateParser.parseLayout(lpuFile.readText())
 
-        for (lay in listOf(l12, l12En, lq, lqc)) {
+        for (lay in listOf(l12, l12En, lq, lqc, lpj, lpu)) {
             val g = lay.globeRect()
             assertNotNull("missing globe key in ${lay.id}", g)
             assertEquals(0.0f, g!!.x, 1e-4f)
@@ -90,7 +96,19 @@ class ConversionStateParserTest {
             assertEquals(0.20f, g.w, 1e-4f)
             assertEquals(0.25f, g.h, 1e-4f)
             assertEquals("あa", lay.findKey("globe")?.label)
+            val enter = lay.findKey("enter")?.rect
+            assertNotNull("missing enter key in ${lay.id}", enter)
+            assertEquals(0.80f, enter!!.x, 1e-4f)
+            assertEquals(0.75f, enter.y, 1e-4f)
+            assertEquals(0.20f, enter.w, 1e-4f)
+            assertEquals(0.25f, enter.h, 1e-4f)
         }
+
+        // Verify default_qwerty.json has JIS long-press symbols.
+        assertEquals("!", lq.findKey("a")?.longPress?.value)
+        assertEquals("\"", lq.findKey("s")?.longPress?.value)
+        assertEquals("-", lq.findKey("z")?.longPress?.value)
+        assertEquals("@", lq.findKey("x")?.longPress?.value)
 
         val sym = l12.keys.firstOrNull { it.tap.type == "open_symbols" }
         assertNotNull("expected ☆123 key on 12-key layout", sym)

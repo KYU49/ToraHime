@@ -167,6 +167,7 @@ struct LastCommitSnapshot {
     prev_left_context: String,
     composing: ComposingSnapshot,
     undo_stack: Vec<ComposingSnapshot>,
+    last_state: LiveConversionState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2439,6 +2440,7 @@ impl ToraHimeEngine {
                 prev_left_context,
                 composing: composing_snap,
                 undo_stack: undo_stack_snap,
+                last_state: self.last_state.clone(),
             });
         } else {
             self.last_commit_snapshot = None;
@@ -2492,6 +2494,7 @@ impl ToraHimeEngine {
                 prev_left_context,
                 composing: self.capture_composing_snapshot(),
                 undo_stack: self.composing_undo_stack.clone(),
+                last_state: self.last_state.clone(),
             });
         } else {
             self.last_commit_snapshot = None;
@@ -2551,6 +2554,10 @@ impl ToraHimeEngine {
         self.left_context = snap.prev_left_context;
         self.restore_composing_snapshot(snap.composing);
         self.composing_undo_stack = snap.undo_stack;
+        if !snap.last_state.display_text.is_empty() && snap.last_state.reading == self.reading {
+            self.last_state = snap.last_state.clone();
+            return Some(snap.last_state);
+        }
         Some(self.convert_live_fast())
     }
 
@@ -3267,6 +3274,38 @@ mod tests {
         assert_eq!(reconv.display_text, "今日は");
         assert!(eng.left_context.is_empty());
         assert!(eng.reconvert_last_commit().is_none(), "cannot reconvert while composing");
+    }
+
+    #[test]
+    fn test_reconvert_last_commit_preserves_exact_state_and_first_char() {
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::LexiconOnly);
+        eng.append_kana("きょうはいいてんき");
+        let before_commit = eng.convert_live();
+        assert!(!before_commit.display_text.is_empty());
+        assert_eq!(before_commit.reading, "きょうはいいてんき");
+
+        let committed = eng.commit();
+        assert_eq!(committed, before_commit.display_text);
+        assert!(eng.reading.is_empty());
+
+        let restored = eng
+            .reconvert_last_commit()
+            .expect("reconvert should restore exact pre-commit state");
+        assert_eq!(restored.display_text, before_commit.display_text);
+        assert_eq!(restored.reading, before_commit.reading);
+        assert_eq!(restored.segments, before_commit.segments);
+        assert_eq!(restored.cursor_display_pos, before_commit.cursor_display_pos);
+        assert_eq!(
+            restored.display_text.chars().next(),
+            before_commit.display_text.chars().next()
+        );
+
+        // Subsequent edits continue from the restored composing state cleanly.
+        eng.append_kana("です");
+        let after_edit = eng.convert_live_fast();
+        assert!(after_edit.reading.starts_with("きょうはいいてんき"));
+        assert!(after_edit.reading.ends_with("です"));
     }
 
     #[test]

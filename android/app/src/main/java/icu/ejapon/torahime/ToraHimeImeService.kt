@@ -42,6 +42,7 @@ import icu.ejapon.torahime.ui.FlickPetalOverlayView
 import icu.ejapon.torahime.ui.FrequentSymbolStore
 import icu.ejapon.torahime.ui.LiveConversionBarView
 import icu.ejapon.torahime.ui.QwertyGlideView
+import icu.ejapon.torahime.ui.QwertyLayoutComposer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -77,6 +78,7 @@ class ToraHimeImeService : InputMethodService() {
     private lateinit var emojiSymbolPanel: EmojiSymbolPanelView
     private lateinit var clipboardPanel: ClipboardPanelView
     private lateinit var bodyContainer: FrameLayout
+    private lateinit var outerFrameRef: FrameLayout
     private lateinit var petalOverlay: FlickPetalOverlayView
     private lateinit var candidatePopup: CandidatePopupWindow
 
@@ -86,6 +88,8 @@ class ToraHimeImeService : InputMethodService() {
     private var lastTwelveKeyMode: PanelMode = PanelMode.TWELVE_KEY_JA
     private var currentPanel: PanelMode = PanelMode.TWELVE_KEY_JA
     private var qwertyEnglishMode: Boolean = false
+    private var isPasswordField: Boolean = false
+    private var currentKbHeight: Int = 0
     private var currentState: LiveConversionState = LiveConversionState()
     private var hasUndoableCommit = false
     private var lastCommittedText: String = ""
@@ -157,6 +161,7 @@ class ToraHimeImeService : InputMethodService() {
             )
             setBackgroundColor(ContextCompat.getColor(this@ToraHimeImeService, R.color.th_bg))
         }
+        outerFrameRef = outerFrame
         // Apply Android 15 navigation bar / display cutout insets cleanly at the bottom and sides.
         ViewCompat.setOnApplyWindowInsetsListener(outerFrame) { v, insets ->
             val bars = insets.getInsets(
@@ -268,6 +273,7 @@ class ToraHimeImeService : InputMethodService() {
         }
         val barHeight = dp(58)
         val kbHeight = dp(248)
+        currentKbHeight = kbHeight
         val totalImeHeight = barHeight + kbHeight
         mainColumn.addView(barView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, barHeight))
 
@@ -395,6 +401,7 @@ class ToraHimeImeService : InputMethodService() {
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        isPasswordField = QwertyLayoutComposer.isPasswordInputType(attribute?.inputType ?: 0)
         clearPostCommitUndo()
         cancelComposingLocalAndNative(finishInInputConnection = false)
     }
@@ -407,6 +414,7 @@ class ToraHimeImeService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        isPasswordField = QwertyLayoutComposer.isPasswordInputType(info?.inputType ?: 0)
         reloadLayoutsFromPrefs()
         syncSurroundingContext()
         clipboardStore.syncFromSystemClipboard()
@@ -710,11 +718,15 @@ class ToraHimeImeService : InputMethodService() {
         apply12KeyLayoutForMode()
         qwertyGlideView.qwertyGlobeSwitchesLang = prefs.qwertyGlobeSwitchesLang
         qwertyGlideView.isEnglishInputMode = qwertyEnglishMode
+        qwertyGlideView.symbolStyle = prefs.qwertySymbolStyle
+        qwertyGlideView.showNumberRow = shouldShowQwertyNumberRow()
+        qwertyGlideView.preserveCustomLongPress = prefs.customQwertyLayoutJson != null
         if (sq != null) {
             qwertyGlideView.setLayout(sq)
         } else {
             qwertyGlideView.invalidate()
         }
+        updateKeyboardHeight()
         val dist = distortionProfileStore.getActiveProfile().distortionJson
         safeExec {
             if (!ToraHimeNative.ensureLoaded()) return@safeExec
@@ -732,6 +744,39 @@ class ToraHimeImeService : InputMethodService() {
                 }
             }
         }
+    }
+
+    private fun shouldShowQwertyNumberRow(): Boolean =
+        QwertyLayoutComposer.shouldShowNumberRow(prefs.qwertyNumberRowMode, isPasswordField)
+
+    private fun updateKeyboardHeight() {
+        if (!::bodyContainer.isInitialized || !::outerFrameRef.isInitialized) return
+        val barHeight = dp(58)
+        val targetKbHeight = if (currentPanel == PanelMode.QWERTY && shouldShowQwertyNumberRow()) {
+            dp(292)
+        } else {
+            dp(248)
+        }
+        if (currentKbHeight == targetKbHeight) return
+        currentKbHeight = targetKbHeight
+        val totalHeight = barHeight + targetKbHeight
+        bodyContainer.layoutParams = (bodyContainer.layoutParams as LinearLayout.LayoutParams).apply {
+            height = targetKbHeight
+        }
+        qwertyGlideView.layoutParams = (qwertyGlideView.layoutParams as FrameLayout.LayoutParams).apply {
+            height = targetKbHeight
+        }
+        // Keep outerFrameRef WRAP_CONTENT so bottom nav/cutout padding stays intact.
+        val mainCol = outerFrameRef.getChildAt(0)
+        mainCol?.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            totalHeight
+        )
+        petalOverlay.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            totalHeight
+        )
+        outerFrameRef.requestLayout()
     }
 
     private fun apply12KeyLayoutForMode() {
@@ -760,6 +805,9 @@ class ToraHimeImeService : InputMethodService() {
             activeKeyboardMode = mode
             qwertyGlideView.qwertyGlobeSwitchesLang = prefs.qwertyGlobeSwitchesLang
             qwertyGlideView.isEnglishInputMode = qwertyEnglishMode
+            qwertyGlideView.symbolStyle = prefs.qwertySymbolStyle
+            qwertyGlideView.showNumberRow = shouldShowQwertyNumberRow()
+            qwertyGlideView.preserveCustomLongPress = prefs.customQwertyLayoutJson != null
             qwertyGlideView.invalidate()
             refreshBar()
         }
@@ -771,6 +819,7 @@ class ToraHimeImeService : InputMethodService() {
         clipboardPanel.visibility = if (mode == PanelMode.CLIPBOARD) View.VISIBLE else View.GONE
         if (mode == PanelMode.SYMBOLS) emojiSymbolPanel.showMode(false)
         if (mode == PanelMode.EMOJI) emojiSymbolPanel.showMode(true)
+        updateKeyboardHeight()
     }
 
     private fun startDeleteSweep(dir: DeleteSweepDirection) {
@@ -944,9 +993,10 @@ class ToraHimeImeService : InputMethodService() {
                     }
                     return
                 }
-                if (currentPanel == PanelMode.QWERTY && qwertyEnglishMode && !isComposingActive() && (raw == "," || raw == ".")) {
+                if (currentPanel == PanelMode.QWERTY && qwertyEnglishMode && !isComposingActive()) {
+                    val out = applyWidthIfNeeded(raw, "english")
                     clearPostCommitUndo()
-                    runCatching { currentInputConnection?.commitText(raw, 1) }
+                    runCatching { currentInputConnection?.commitText(out, 1) }
                     return
                 }
                 val stateName = if (isComposingActive()) "composing" else "pre_composition"
@@ -1135,20 +1185,26 @@ class ToraHimeImeService : InputMethodService() {
                     selfUpdateIgnoreUntilMs = SystemClock.uptimeMillis() + 180L
                     lastSetComposingLen = st.displayText.length
                     lastSetComposingCursor = targetCursor
+                    val absCursorBefore = runCatching {
+                        ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
+                            et.startOffset.coerceAtLeast(0) + et.selectionEnd
+                        }
+                    }.getOrNull()
+                    val compStart = ComposingSelectionPolicy.computeReconvertComposingStart(
+                        absCursorBefore,
+                        expected.length
+                    )
                     runCatching {
                         ic.beginBatchEdit()
+                        ic.finishComposingText()
                         ic.deleteSurroundingText(expected.length, 0)
                         ic.setComposingText(st.displayText, 1)
-                        val compStart = ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
-                            val absEnd = et.startOffset.coerceAtLeast(0) + et.selectionEnd
-                            if (absEnd >= st.displayText.length) absEnd - st.displayText.length else -1
-                        } ?: -1
                         if (compStart >= 0) {
                             lastComposingStart = compStart
                             if (targetCursor < st.displayText.length) {
                                 ic.setSelection(compStart + targetCursor, compStart + targetCursor)
+                                ic.setComposingRegion(compStart, compStart + st.displayText.length)
                             }
-                            ic.setComposingRegion(compStart, compStart + st.displayText.length)
                         }
                         ic.endBatchEdit()
                     }
@@ -1166,10 +1222,12 @@ class ToraHimeImeService : InputMethodService() {
             runCatching {
                 val ic = currentInputConnection ?: return@runCatching
                 if (dir == DeleteSweepDirection.FORWARD) {
+                    val posBefore = runCatching {
+                        ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
+                            et.startOffset.coerceAtLeast(0) + et.selectionStart
+                        }
+                    }.getOrNull() ?: -1
                     ic.beginBatchEdit()
-                    val posBefore = ic.getExtractedText(ExtractedTextRequest(), 0)?.let { et ->
-                        et.startOffset.coerceAtLeast(0) + et.selectionStart
-                    } ?: -1
                     ic.commitText(txt, 1)
                     if (posBefore >= 0) {
                         ic.setSelection(posBefore, posBefore)
@@ -1342,10 +1400,14 @@ class ToraHimeImeService : InputMethodService() {
             } else if (targetCursor == dispLen) {
                 runCatching { ic.setComposingText(state.displayText, 1) }
             } else {
+                val compStart = if (lastComposingStart >= 0) {
+                    lastComposingStart
+                } else {
+                    resolveComposingStart(ic, prevDisplay.length)
+                }
                 runCatching {
                     ic.beginBatchEdit()
                     ic.setComposingText(state.displayText, 1)
-                    val compStart = resolveComposingStart(ic, dispLen)
                     if (compStart >= 0) {
                         lastComposingStart = compStart
                         ic.setSelection(compStart + targetCursor, compStart + targetCursor)

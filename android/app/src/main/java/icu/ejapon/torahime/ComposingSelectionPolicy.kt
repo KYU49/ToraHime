@@ -97,4 +97,15 @@ object ComposingSelectionPolicy {
         // 6. Genuine external cursor move outside the composing span.
         return SelectionAction.CancelComposing(finishInIc = true)
     }
+
+    /**
+     * Computes the composing span start offset from the cursor position captured *before*
+     * `beginBatchEdit()` deletes `deletedLength` characters (e.g. committed text + trailing space).
+     */
+    fun computeReconvertComposingStart(absCursorBefore: Int?, deletedLength: Int): Int {
+        if (absCursorBefore == null || deletedLength <= 0 || absCursorBefore < deletedLength) {
+            return -1
+        }
+        return absCursorBefore - deletedLength
+    }
 }

@@ -5,6 +5,8 @@ import icu.ejapon.torahime.clipboard.ClipboardLimitMode
 import icu.ejapon.torahime.clipboard.ClipboardPolicy
 import icu.ejapon.torahime.model.ConversionStateParser
 import icu.ejapon.torahime.model.EngineMode
+import icu.ejapon.torahime.ui.QwertyNumberRowMode
+import icu.ejapon.torahime.ui.QwertySymbolStyle
 
 class PrefsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("torahime_prefs", Context.MODE_PRIVATE)
@@ -39,6 +41,14 @@ class PrefsStore(private val context: Context) {
     var activeQwertyPreset: String
         get() = prefs.getString(KEY_QWERTY_PRESET, "default_qwerty.json") ?: "default_qwerty.json"
         set(value) = prefs.edit().putString(KEY_QWERTY_PRESET, value).apply()
+
+    var qwertySymbolStyle: QwertySymbolStyle
+        get() = QwertySymbolStyle.fromWire(prefs.getString(KEY_QWERTY_SYMBOL_STYLE, QwertySymbolStyle.JIS.wireName))
+        set(value) = prefs.edit().putString(KEY_QWERTY_SYMBOL_STYLE, value.wireName).apply()
+
+    var qwertyNumberRowMode: QwertyNumberRowMode
+        get() = QwertyNumberRowMode.fromWire(prefs.getString(KEY_QWERTY_NUMBER_ROW_MODE, QwertyNumberRowMode.PASSWORD_ONLY.wireName))
+        set(value) = prefs.edit().putString(KEY_QWERTY_NUMBER_ROW_MODE, value.wireName).apply()
 
     var custom12KeyLayoutJson: String?
         get() = prefs.getString(KEY_LAYOUT_12KEY, null)
@@ -153,6 +163,8 @@ class PrefsStore(private val context: Context) {
         private const val KEY_MIGRATION_VER = "prefs_migration_ver"
         private const val KEY_MODE = "engine_mode"
         private const val KEY_QWERTY_PRESET = "qwerty_preset"
+        private const val KEY_QWERTY_SYMBOL_STYLE = "qwerty_symbol_style"
+        private const val KEY_QWERTY_NUMBER_ROW_MODE = "qwerty_number_row_mode"
         private const val KEY_LAYOUT_12KEY = "layout_12key_json"
         private const val KEY_LAYOUT_QWERTY = "layout_qwerty_json"
         private const val KEY_DISTORTION = "distortion_12key_json"

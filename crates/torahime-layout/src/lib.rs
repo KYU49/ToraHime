@@ -6,7 +6,10 @@ pub mod schema;
 
 pub use distortion::{CalibrationStroke, DistortionProfile, KeyDistortion, KeyDistortionDelta, KeyPolygon};
 pub use glide::{GlideCandidate, GlideDecoder, LanguageHint, TouchPoint};
-pub use presets::{compact_qwerty_layout, default_12key_en_layout, default_12key_layout, default_qwerty_layout};
+pub use presets::{
+    compact_qwerty_layout, default_12key_en_layout, default_12key_layout, default_qwerty_layout,
+    pc_jis_qwerty_layout, pc_us_qwerty_layout,
+};
 pub use schema::{
     FlickDirection, FlickMap, KeyAction, KeyRect, KeyRole, KeySpec, KeyboardKind,
     KeyboardLayoutSpec,
@@ -199,15 +202,18 @@ mod tests {
         let l12_en = default_12key_en_layout();
         let lqw = default_qwerty_layout();
         let lqwc = compact_qwerty_layout();
+        let lpj = pc_jis_qwerty_layout();
+        let lpu = pc_us_qwerty_layout();
 
         assert_eq!(l12.globe_rect(), l12_en.globe_rect());
         assert_eq!(l12.globe_rect(), lqw.globe_rect());
         assert_eq!(l12.globe_rect(), lqwc.globe_rect());
-        for lay in [&l12, &l12_en, &lqw, &lqwc] {
+        assert_eq!(l12.globe_rect(), lpj.globe_rect());
+        assert_eq!(l12.globe_rect(), lpu.globe_rect());
+        for lay in [&l12, &l12_en, &lqw, &lqwc, &lpj, &lpu] {
             assert_eq!(lay.find_key("globe").unwrap().label, "あa");
+            assert_eq!(l12.find_key("enter").unwrap().rect, lay.find_key("enter").unwrap().rect);
         }
-        assert_eq!(l12.find_key("enter").unwrap().rect, l12_en.find_key("enter").unwrap().rect);
-        assert_eq!(l12.find_key("enter").unwrap().rect, lqw.find_key("enter").unwrap().rect);
         // Verify ☆123 is full 1-cell width (0.20) with Emoji on long-press.
         let sym = l12.find_key("symbols").unwrap();
         assert!((sym.rect.w - 0.20).abs() < 1e-6);
@@ -215,6 +221,71 @@ mod tests {
         let sym_en = l12_en.find_key("symbols").unwrap();
         assert!((sym_en.rect.w - 0.20).abs() < 1e-6);
         assert_eq!(sym_en.long_press, Some(KeyAction::OpenEmoji));
+    }
+
+    #[test]
+    fn test_pc_jis_and_pc_us_presets_keys_and_glide() {
+        let jis = pc_jis_qwerty_layout();
+        let us = pc_us_qwerty_layout();
+
+        for lay in [&jis, &us] {
+            for ch in 'a'..='z' {
+                let s = ch.to_string();
+                assert!(lay.find_key(&s).is_some(), "missing letter {s} in {}", lay.id);
+            }
+            for row in 0..4 {
+                let ry = row as f32 * 0.25;
+                let mut rkeys: Vec<&KeySpec> = lay
+                    .keys
+                    .iter()
+                    .filter(|k| (k.rect.y - ry).abs() < 1e-4)
+                    .collect();
+                rkeys.sort_by(|a, b| a.rect.x.partial_cmp(&b.rect.x).unwrap());
+                assert!(!rkeys.is_empty(), "empty row {row} in {}", lay.id);
+                let mut cur = 0.0f32;
+                for k in rkeys {
+                    assert!(
+                        (k.rect.x - cur).abs() < 1e-4,
+                        "gap/overlap in {} row {row} at {} (expected {cur}, got {})",
+                        lay.id,
+                        k.id,
+                        k.rect.x
+                    );
+                    cur += k.rect.w;
+                }
+                assert!((cur - 1.0).abs() < 1e-4, "row {row} in {} ended at {cur}", lay.id);
+            }
+
+            let mut mgr = LayoutManager::default();
+            mgr.set_qwerty_layout(lay.clone());
+            let pts_for = |word: &str| -> Vec<TouchPoint> {
+                word.chars()
+                    .enumerate()
+                    .map(|(i, ch)| {
+                        let k = mgr.qwerty.find_key(&ch.to_string()).unwrap();
+                        TouchPoint {
+                            x: k.rect.cx(),
+                            y: k.rect.cy(),
+                            t_ms: (i * 50) as f32,
+                        }
+                    })
+                    .collect()
+            };
+            let en = mgr.glide.decode(&pts_for("hello"), 5);
+            assert_eq!(en[0].text, "hello", "failed hello glide on {}", lay.id);
+            assert_eq!(en[0].lang, LanguageHint::English);
+
+            let ja = mgr.glide.decode(&pts_for("nihongo"), 5);
+            assert_eq!(ja[0].text, "にほんご", "failed nihongo glide on {}", lay.id);
+            assert_eq!(ja[0].lang, LanguageHint::JapaneseKana);
+        }
+
+        for id in ["at", "lbracket", "semicolon", "colon", "rbracket", "slash", "backslash"] {
+            assert!(jis.find_key(id).is_some(), "missing {id} in pc_jis_qwerty");
+        }
+        for id in ["lbracket", "rbracket", "semicolon", "apostrophe", "backslash", "minus", "slash"] {
+            assert!(us.find_key(id).is_some(), "missing {id} in pc_us_qwerty");
+        }
     }
 
     #[test]

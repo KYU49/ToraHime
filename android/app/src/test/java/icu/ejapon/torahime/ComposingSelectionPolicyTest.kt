@@ -118,4 +118,16 @@ class ComposingSelectionPolicyTest {
             )
         )
     }
+
+    @Test
+    fun computesReconvertComposingStartFromPreBatchCursor() {
+        // "テスト " has length 4 and cursor at 4 -> composing starts at 0 (not 1).
+        assertEquals(0, ComposingSelectionPolicy.computeReconvertComposingStart(4, 4))
+        // Mid-document "あいうテスト " -> cursor at 7, deleted 4 -> starts at 3.
+        assertEquals(3, ComposingSelectionPolicy.computeReconvertComposingStart(7, 4))
+        // Invalid or unavailable offsets return -1.
+        assertEquals(-1, ComposingSelectionPolicy.computeReconvertComposingStart(null, 4))
+        assertEquals(-1, ComposingSelectionPolicy.computeReconvertComposingStart(2, 4))
+        assertEquals(-1, ComposingSelectionPolicy.computeReconvertComposingStart(4, 0))
+    }
 }

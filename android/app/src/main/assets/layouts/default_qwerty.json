@@ -216,7 +216,7 @@
     {
       "id": "a",
       "label": "a",
-      "sub_label": "@",
+      "sub_label": "!",
       "rect": {
         "x": 0.05,
         "y": 0.25,
@@ -230,14 +230,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "@"
+        "value": "!"
       },
       "flick": null
     },
     {
       "id": "s",
       "label": "s",
-      "sub_label": "#",
+      "sub_label": "\"",
       "rect": {
         "x": 0.15,
         "y": 0.25,
@@ -251,14 +251,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "#"
+        "value": "\""
       },
       "flick": null
     },
     {
       "id": "d",
       "label": "d",
-      "sub_label": "¥",
+      "sub_label": "#",
       "rect": {
         "x": 0.25,
         "y": 0.25,
@@ -272,14 +272,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "¥"
+        "value": "#"
       },
       "flick": null
     },
     {
       "id": "f",
       "label": "f",
-      "sub_label": "_",
+      "sub_label": "$",
       "rect": {
         "x": 0.35000002,
         "y": 0.25,
@@ -293,14 +293,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "_"
+        "value": "$"
       },
       "flick": null
     },
     {
       "id": "g",
       "label": "g",
-      "sub_label": "&",
+      "sub_label": "%",
       "rect": {
         "x": 0.45000002,
         "y": 0.25,
@@ -314,14 +314,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "&"
+        "value": "%"
       },
       "flick": null
     },
     {
       "id": "h",
       "label": "h",
-      "sub_label": "ー",
+      "sub_label": "&",
       "rect": {
         "x": 0.55,
         "y": 0.25,
@@ -335,14 +335,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "ー"
+        "value": "&"
       },
       "flick": null
     },
     {
       "id": "j",
       "label": "j",
-      "sub_label": "+",
+      "sub_label": "'",
       "rect": {
         "x": 0.65000004,
         "y": 0.25,
@@ -356,14 +356,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "+"
+        "value": "'"
       },
       "flick": null
     },
     {
       "id": "k",
       "label": "k",
-      "sub_label": "（",
+      "sub_label": "(",
       "rect": {
         "x": 0.75,
         "y": 0.25,
@@ -377,14 +377,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "（"
+        "value": "("
       },
       "flick": null
     },
     {
       "id": "l",
       "label": "l",
-      "sub_label": "）",
+      "sub_label": ")",
       "rect": {
         "x": 0.85,
         "y": 0.25,
@@ -398,7 +398,7 @@
       },
       "long_press": {
         "type": "text",
-        "value": "）"
+        "value": ")"
       },
       "flick": null
     },
@@ -422,7 +422,7 @@
     {
       "id": "z",
       "label": "z",
-      "sub_label": "*",
+      "sub_label": "-",
       "rect": {
         "x": 0.15,
         "y": 0.5,
@@ -436,14 +436,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "*"
+        "value": "-"
       },
       "flick": null
     },
     {
       "id": "x",
       "label": "x",
-      "sub_label": "「",
+      "sub_label": "@",
       "rect": {
         "x": 0.25,
         "y": 0.5,
@@ -457,14 +457,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "「"
+        "value": "@"
       },
       "flick": null
     },
     {
       "id": "c",
       "label": "c",
-      "sub_label": "」",
+      "sub_label": "[",
       "rect": {
         "x": 0.35000002,
         "y": 0.5,
@@ -478,14 +478,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "」"
+        "value": "["
       },
       "flick": null
     },
     {
       "id": "v",
       "label": "v",
-      "sub_label": "：",
+      "sub_label": "]",
       "rect": {
         "x": 0.45000002,
         "y": 0.5,
@@ -499,14 +499,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "："
+        "value": "]"
       },
       "flick": null
     },
     {
       "id": "b",
       "label": "b",
-      "sub_label": "；",
+      "sub_label": ";",
       "rect": {
         "x": 0.55,
         "y": 0.5,
@@ -520,14 +520,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "；"
+        "value": ";"
       },
       "flick": null
     },
     {
       "id": "n",
       "label": "n",
-      "sub_label": "！",
+      "sub_label": ":",
       "rect": {
         "x": 0.65,
         "y": 0.5,
@@ -541,14 +541,14 @@
       },
       "long_press": {
         "type": "text",
-        "value": "！"
+        "value": ":"
       },
       "flick": null
     },
     {
       "id": "m",
       "label": "m",
-      "sub_label": "？",
+      "sub_label": "/",
       "rect": {
         "x": 0.75,
         "y": 0.5,
@@ -562,7 +562,7 @@
       },
       "long_press": {
         "type": "text",
-        "value": "？"
+        "value": "/"
       },
       "flick": null
     },

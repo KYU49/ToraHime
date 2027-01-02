@@ -39,9 +39,35 @@ class QwertyGlideView(context: Context) : View(context) {
     var onDeleteSweepEnd: ((cancelled: Boolean) -> Unit)? = null
     var qwertyGlobeSwitchesLang: Boolean = false
     var isEnglishInputMode: Boolean = false
+    var symbolStyle: QwertySymbolStyle = QwertySymbolStyle.JIS
+        set(value) {
+            if (field != value) {
+                field = value
+                keysDirty = true
+                invalidate()
+            }
+        }
+    var showNumberRow: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                keysDirty = true
+                invalidate()
+            }
+        }
+    var preserveCustomLongPress: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                keysDirty = true
+                invalidate()
+            }
+        }
 
     private var layoutSpec: KeyboardLayoutSpec? = null
-    private var symbolPage: Int = 0 // 0 = QWERTY, 1 = JIS 109A symbol screen
+    private var cachedKeys: List<KeySpec> = emptyList()
+    private var keysDirty: Boolean = true
+    private var symbolPage: Int = 0 // 0 = QWERTY, 1 = symbol screen
     private var symShiftActive: Boolean = false
     private var shiftActive = false
     private var activeKey: KeySpec? = null
@@ -66,6 +92,10 @@ class QwertyGlideView(context: Context) : View(context) {
         if (!isGliding) {
             longPressFired = true
             onLongPressAction?.invoke(lp)
+            if (symbolPage == 0 && shiftActive && k.role == KeyRole.CHARACTER) {
+                shiftActive = false
+                keysDirty = true
+            }
             invalidate()
         }
     }
@@ -134,6 +164,7 @@ class QwertyGlideView(context: Context) : View(context) {
 
     fun setLayout(spec: KeyboardLayoutSpec) {
         layoutSpec = spec
+        keysDirty = true
         invalidate()
     }
 
@@ -141,12 +172,28 @@ class QwertyGlideView(context: Context) : View(context) {
         if (symbolPage != 0 || symShiftActive) {
             symbolPage = 0
             symShiftActive = false
+            keysDirty = true
             invalidate()
         }
     }
 
-    private fun activeKeys(spec: KeyboardLayoutSpec): List<KeySpec> =
-        if (symbolPage == 1) JisSymbolLayout.keys(symShiftActive) else spec.keys
+    private fun activeKeys(spec: KeyboardLayoutSpec): List<KeySpec> {
+        if (keysDirty) {
+            cachedKeys = if (symbolPage == 1) {
+                QwertyLayoutComposer.symbolPageKeys(symbolStyle, symShiftActive)
+            } else {
+                QwertyLayoutComposer.composeMainKeys(
+                    base = spec,
+                    style = symbolStyle,
+                    shiftActive = shiftActive,
+                    showNumberRow = showNumberRow,
+                    preserveCustomLongPress = preserveCustomLongPress
+                )
+            }
+            keysDirty = false
+        }
+        return cachedKeys
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -158,13 +205,15 @@ class QwertyGlideView(context: Context) : View(context) {
         val keys = activeKeys(spec)
 
         for (k in keys) {
-            val isNarrow = k.rect.w < 0.085f
+            val isNumRow = symbolPage == 0 && showNumberRow && k.rect.y < 0.01f
+            val isNarrow = k.rect.w < 0.088f
             val hGap = if (isNarrow) 1.2f * density else gap
+            val vGap = if (isNumRow) 1.6f * density else gap
             r.set(
                 k.rect.x * w + hGap,
-                k.rect.y * h + gap,
+                k.rect.y * h + vGap,
                 (k.rect.x + k.rect.w) * w - hGap,
-                (k.rect.y + k.rect.h) * h - gap
+                (k.rect.y + k.rect.h) * h - vGap
             )
             val isPressed = activeKey?.id == k.id && !isGliding
             val isSymShiftOn = symbolPage == 1 && k.tap.type == "sym_shift" && symShiftActive
@@ -194,31 +243,45 @@ class QwertyGlideView(context: Context) : View(context) {
                 k.role == KeyRole.CHARACTER &&
                 !k.subLabel.isNullOrEmpty()
             if (hasSub) {
-                if (isNarrow) {
-                    subLabelPaint.textSize = 8.5f * density
-                    canvas.drawText(k.subLabel!!, r.right - 2.0f * density, r.top + 9.5f * density, subLabelPaint)
-                } else {
-                    subLabelPaint.textSize = 9.5f * density
-                    canvas.drawText(k.subLabel!!, r.right - 3.5f * density, r.top + 10.5f * density, subLabelPaint)
+                when {
+                    isNumRow && isNarrow -> {
+                        subLabelPaint.textSize = 7.5f * density
+                        canvas.drawText(k.subLabel!!, r.right - 1.6f * density, r.top + 8.0f * density, subLabelPaint)
+                    }
+                    isNumRow -> {
+                        subLabelPaint.textSize = 8.0f * density
+                        canvas.drawText(k.subLabel!!, r.right - 2.5f * density, r.top + 8.5f * density, subLabelPaint)
+                    }
+                    isNarrow -> {
+                        subLabelPaint.textSize = 8.5f * density
+                        canvas.drawText(k.subLabel!!, r.right - 2.0f * density, r.top + 9.5f * density, subLabelPaint)
+                    }
+                    else -> {
+                        subLabelPaint.textSize = 9.5f * density
+                        canvas.drawText(k.subLabel!!, r.right - 3.5f * density, r.top + 10.5f * density, subLabelPaint)
+                    }
                 }
             }
 
             val displayLabel = when {
                 symbolPage == 0 && isEnglishInputMode && k.role == KeyRole.SPACE -> "English"
-                symbolPage == 0 && shiftActive && k.role == KeyRole.CHARACTER && k.label.length == 1 -> k.label.uppercase()
+                symbolPage == 0 && shiftActive && k.tap.type == "romaji" && k.label.length == 1 -> k.label.uppercase()
                 else -> k.label
             }
             val tp = if (k.role == KeyRole.PRIMARY_ACTION || isSymShiftOn) accentLabelPaint else labelPaint
             tp.textSize = when {
                 k.role == KeyRole.SYMBOLS -> 13.5f * density
-                k.role == KeyRole.FUNCTION -> 13.5f * density
+                k.role == KeyRole.FUNCTION -> if (isNarrow) 12.5f * density else 13.5f * density
                 k.role == KeyRole.PRIMARY_ACTION -> 16f * density
                 k.role == KeyRole.SPACE -> 13f * density
+                k.role == KeyRole.CHARACTER && isNumRow && isNarrow -> 13.5f * density
+                k.role == KeyRole.CHARACTER && isNumRow -> 15.5f * density
                 k.role == KeyRole.CHARACTER && isNarrow -> 15.5f * density
                 k.role == KeyRole.CHARACTER -> 18f * density
                 else -> 16f * density
             }
             val baselineNudge = when {
+                isNumRow && hasSub -> 3.0f * density
                 isNarrow && hasSub -> 2.5f * density
                 symbolPage == 1 && hasSub -> 1.5f * density
                 else -> 0f
@@ -321,8 +384,8 @@ class QwertyGlideView(context: Context) : View(context) {
                         trail.add(TrailPt(nx, ny, now))
                     }
                 }
-                // Only start glide on QWERTY character page (never on symbol pages, 🌐, ?123, space, enter).
-                if (symbolPage == 0 && !isGliding && activeKey?.role == KeyRole.CHARACTER && totalPathDist > 0.06f) {
+                // Only start glide on romaji letter keys (never on number row, PC symbols, symbol pages, 🌐, ?123, space, enter).
+                if (symbolPage == 0 && !isGliding && activeKey?.tap?.type == "romaji" && totalPathDist > 0.06f) {
                     isGliding = true
                     handler.removeCallbacks(longPressRunnable)
                     handler.removeCallbacks(repeatBackspaceRunnable)
@@ -353,13 +416,16 @@ class QwertyGlideView(context: Context) : View(context) {
                             arr.put(
                                 JSONObject().apply {
                                     put("x", p.x.toDouble())
-                                    put("y", p.y.toDouble())
+                                    put("y", QwertyLayoutComposer.toGlideNormalizedY(p.y, showNumberRow).toDouble())
                                     put("t_ms", p.tMs)
                                 }
                             )
                         }
                         val hadShift = shiftActive
-                        shiftActive = false
+                        if (shiftActive) {
+                            shiftActive = false
+                            keysDirty = true
+                        }
                         val cb = onGlidePointsWithShift
                         if (cb != null) {
                             cb.invoke(arr.toString(), hadShift)
@@ -370,24 +436,38 @@ class QwertyGlideView(context: Context) : View(context) {
                         val key = activeKey
                         if (key != null) {
                             when (key.tap.type) {
-                                "shift" -> shiftActive = !shiftActive
+                                "shift" -> {
+                                    shiftActive = !shiftActive
+                                    keysDirty = true
+                                }
                                 "open_symbols" -> {
                                     if (symbolPage == 0) {
                                         symbolPage = 1
+                                        keysDirty = true
                                     } else {
                                         onKeyAction?.invoke(key.tap)
                                     }
                                 }
-                                "sym_shift" -> symShiftActive = !symShiftActive
+                                "sym_shift" -> {
+                                    symShiftActive = !symShiftActive
+                                    keysDirty = true
+                                }
                                 "sym_back" -> {
                                     symbolPage = 0
                                     symShiftActive = false
+                                    keysDirty = true
                                 }
                                 else -> {
                                     val act = when {
                                         symbolPage == 0 && shiftActive && key.tap.type == "romaji" && key.tap.value != null -> {
                                             shiftActive = false
+                                            keysDirty = true
                                             KeyAction("romaji", key.tap.value.uppercase())
+                                        }
+                                        symbolPage == 0 && shiftActive && key.role == KeyRole.CHARACTER -> {
+                                            shiftActive = false
+                                            keysDirty = true
+                                            key.tap
                                         }
                                         symbolPage == 0 && isEnglishInputMode && key.id == "comma" -> KeyAction("text", ",")
                                         symbolPage == 0 && isEnglishInputMode && key.id == "period" -> KeyAction("text", ".")
