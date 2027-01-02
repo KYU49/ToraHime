@@ -1488,7 +1488,16 @@ impl ToraHimeEngine {
                     let left_r: String = r_chars[..r_cut].iter().collect();
                     let right_r: String = r_chars[r_cut..].iter().collect();
                     let (left_s, right_s) = if s_len >= 2 {
-                        let d_cut = ((r_cut * s_len + r_span / 2) / r_span).clamp(1, s_len - 1);
+                        let pos = align_surface_to_reading(&r_chars, &s_chars);
+                        let mut d_cut = 1usize;
+                        let mut best_diff = usize::MAX;
+                        for d in 1..s_len {
+                            let diff = pos[d].abs_diff(r_cut);
+                            if diff < best_diff {
+                                best_diff = diff;
+                                d_cut = d;
+                            }
+                        }
                         (
                             s_chars[..d_cut].iter().collect::<String>(),
                             s_chars[d_cut..].iter().collect::<String>(),
@@ -2099,6 +2108,158 @@ fn map_display_to_reading_pos(segments: &[LiveSegment], d_pos: usize, r_len: usi
     r_len
 }
 
+fn norm_align_char(c: char) -> char {
+    let code = c as u32;
+    if (0xFF01..=0xFF5E).contains(&code) {
+        return char::from_u32(code - 0xFEE0)
+            .map(|ch| ch.to_ascii_lowercase())
+            .unwrap_or(c);
+    }
+    match c {
+        '。' | '．' => '.',
+        '、' | '，' => ',',
+        '　' => ' ',
+        _ => {
+            if c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                torahime_mitsume::lattice::kata_to_hira(c)
+            }
+        }
+    }
+}
+
+fn to_large_kana(c: char) -> char {
+    match c {
+        'ぁ' => 'あ',
+        'ぃ' => 'い',
+        'ぅ' => 'う',
+        'ぇ' => 'え',
+        'ぉ' => 'お',
+        'ゃ' => 'や',
+        'ゅ' => 'ゆ',
+        'ょ' => 'よ',
+        'っ' => 'つ',
+        'ゎ' => 'わ',
+        other => other,
+    }
+}
+
+fn align_step_cost(sc: char, r_slice: &[char]) -> f32 {
+    let len = r_slice.len();
+    let is_kanji = ('\u{4E00}'..='\u{9FFF}').contains(&sc)
+        || ('\u{3400}'..='\u{4DBF}').contains(&sc)
+        || matches!(sc, '々' | 'ヶ' | '〆' | '〇');
+    if is_kanji {
+        return match len {
+            0 => 6.0,
+            1..=5 => 0.4 + 0.15 * (len as f32 - 2.0).abs(),
+            _ => 1.5 + 0.5 * (len - 5) as f32,
+        };
+    }
+
+    let is_kana = ('\u{3041}'..='\u{309F}').contains(&sc)
+        || ('\u{30A1}'..='\u{30FA}').contains(&sc)
+        || sc == 'ー';
+    if is_kana {
+        let ns = norm_align_char(sc);
+        return match len {
+            0 => 8.0,
+            1 => {
+                let nr = norm_align_char(r_slice[0]);
+                if nr == ns {
+                    0.0
+                } else if to_large_kana(nr) == to_large_kana(ns) {
+                    0.5
+                } else if ns == 'ー' && matches!(nr, 'あ' | 'い' | 'う' | 'え' | 'お' | 'ー') {
+                    0.5
+                } else if nr == 'ー' && matches!(ns, 'あ' | 'い' | 'う' | 'え' | 'お') {
+                    0.5
+                } else {
+                    6.0
+                }
+            }
+            _ => 8.0 + 4.0 * (len - 1) as f32,
+        };
+    }
+
+    let ns = norm_align_char(sc);
+    if ns.is_ascii_alphanumeric() {
+        return match len {
+            0 => 4.0,
+            1 if norm_align_char(r_slice[0]) == ns => 0.0,
+            1..=6 => 1.5 + 0.35 * (len as f32 - 2.0).abs(),
+            _ => 3.5 + 0.6 * (len - 6) as f32,
+        };
+    }
+
+    match len {
+        0 => 5.0,
+        1 if norm_align_char(r_slice[0]) == ns => 0.0,
+        1 => 2.5,
+        _ => 3.0 + 1.5 * (len - 1) as f32,
+    }
+}
+
+/// Monotonic DP aligner mapping each surface boundary index `0..=s_chars.len()` to a reading index.
+fn align_surface_to_reading(r_chars: &[char], s_chars: &[char]) -> Vec<usize> {
+    let s_len = s_chars.len();
+    let r_len = r_chars.len();
+    if s_len == 0 {
+        return vec![0];
+    }
+    if r_len == 0 {
+        return vec![0; s_len + 1];
+    }
+    let cols = r_len + 1;
+    let mut dp = vec![f32::INFINITY; (s_len + 1) * cols];
+    let mut prev = vec![0usize; (s_len + 1) * cols];
+    dp[0] = 0.0;
+
+    for i in 0..s_len {
+        let sc = s_chars[i];
+        let row = i * cols;
+        let next_row = (i + 1) * cols;
+        for j in 0..=r_len {
+            let cur = dp[row + j];
+            if !cur.is_finite() {
+                continue;
+            }
+            if i + 1 == s_len {
+                let cost = cur + align_step_cost(sc, &r_chars[j..r_len]);
+                if cost < dp[next_row + r_len] {
+                    dp[next_row + r_len] = cost;
+                    prev[next_row + r_len] = j;
+                }
+            } else {
+                let max_len = 8usize.min(r_len - j);
+                for len in 0..=max_len {
+                    let nj = j + len;
+                    let cost = cur + align_step_cost(sc, &r_chars[j..nj]);
+                    if cost < dp[next_row + nj] {
+                        dp[next_row + nj] = cost;
+                        prev[next_row + nj] = j;
+                    }
+                }
+            }
+        }
+    }
+
+    if !dp[s_len * cols + r_len].is_finite() {
+        return (0..=s_len)
+            .map(|sa| (sa * r_len) / s_len.max(1))
+            .collect();
+    }
+    let mut pos = vec![0usize; s_len + 1];
+    let mut cur_r = r_len;
+    for i in (1..=s_len).rev() {
+        pos[i] = cur_r;
+        cur_r = prev[i * cols + cur_r];
+    }
+    pos[0] = 0;
+    pos
+}
+
 /// Heuristic script-transition segmenter for pure `NagamochiOnly` output, respecting exact display `|` indices.
 fn segment_surface_with_reading(
     reading: &str,
@@ -2133,14 +2294,15 @@ fn segment_surface_with_reading(
         }
     }
     cuts.push(s_chars.len());
+    let pos = align_surface_to_reading(&r_chars, &s_chars);
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (sa, sb) = (w[0], w[1]);
-        let ra = (sa * r_chars.len()) / s_chars.len().max(1);
-        let rb = (sb * r_chars.len()) / s_chars.len().max(1);
+        let ra = pos[sa];
+        let rb = pos[sb].max(ra);
         out.push((
             ra,
-            rb.max(ra),
+            rb,
             r_chars[ra..rb.min(r_chars.len())].iter().collect(),
             s_chars[sa..sb].iter().collect(),
         ));
@@ -2571,5 +2733,65 @@ mod tests {
         assert_eq!(st.display_text, "こんにちは");
         let _ = eng.select_segment_candidate(0, "こんにちは");
         assert!(eng.typo_learner.transposition_count >= 1);
+    }
+
+    #[test]
+    fn test_dp_surface_to_reading_alignment_for_nagamochi_only() {
+        let empty = BTreeSet::new();
+
+        // Exact screenshot repro: ディレクトリ|名|について (large い & small ぃ)
+        let dir1 = segment_surface_with_reading("でいれくとりめいについて", "ディレクトリ名について", &empty, &empty);
+        let pairs1: Vec<(&str, &str)> = dir1.iter().map(|s| (s.2.as_str(), s.3.as_str())).collect();
+        assert_eq!(pairs1, vec![("でいれくとり", "ディレクトリ"), ("めい", "名"), ("について", "について")]);
+
+        let dir2 = segment_surface_with_reading("でぃれくとりめいについて", "ディレクトリ名について", &empty, &empty);
+        let pairs2: Vec<(&str, &str)> = dir2.iter().map(|s| (s.2.as_str(), s.3.as_str())).collect();
+        assert_eq!(pairs2, vec![("でぃれくとり", "ディレクトリ"), ("めい", "名"), ("について", "について")]);
+
+        // Kanji compression across multiple segments: きょう|はいい|てんき
+        let wx = segment_surface_with_reading("きょうはいいてんき", "今日はいい天気", &empty, &empty);
+        let wx_reads: Vec<&str> = wx.iter().map(|s| s.2.as_str()).collect();
+        assert_eq!(wx_reads, vec!["きょう", "はいい", "てんき"]);
+
+        // ASCII acronym read in kana: pdfとファイル
+        let pdf = segment_surface_with_reading("ぴーでぃーえふとふぁいる", "pdfとファイル", &empty, &empty);
+        let pdf_pairs: Vec<(&str, &str)> = pdf.iter().map(|s| (s.2.as_str(), s.3.as_str())).collect();
+        assert_eq!(pdf_pairs, vec![("ぴーでぃーえふ", "pdf"), ("と", "と"), ("ふぁいる", "ファイル")]);
+
+        // NagamochiOnly split at reading boundary 3 inside merged "きょうはいい" / "今日はいい"
+        let mut eng = ToraHimeEngine::new_fallback();
+        eng.set_mode(EngineMode::NagamochiOnly);
+        eng.reading = "きょうはいい".into();
+        eng.last_state = LiveConversionState {
+            mode: EngineMode::NagamochiOnly,
+            reading: "きょうはいい".into(),
+            raw_romaji: String::new(),
+            display_text: "今日はいい".into(),
+            segmented_text: "今日はいい".into(),
+            segments: vec![LiveSegment {
+                reading_start: 0,
+                reading_end: 6,
+                reading: "きょうはいい".into(),
+                surface: "今日はいい".into(),
+                display_start: 0,
+                display_end: 5,
+                locked: false,
+            }],
+            used_mitsume_neural: false,
+            used_nagamochi: true,
+            used_correction_rag: false,
+            latency_us: 0,
+            english_suggestion: None,
+            cursor_reading_pos: 6,
+            cursor_display_pos: 5,
+            frozen_reading_len: 0,
+        };
+        let split = eng.toggle_boundary_at_reading_pos(3);
+        let sp_pairs: Vec<(&str, &str)> = split
+            .segments
+            .iter()
+            .map(|s| (s.reading.as_str(), s.surface.as_str()))
+            .collect();
+        assert_eq!(sp_pairs, vec![("きょう", "今日"), ("はいい", "はいい")]);
     }
 }
